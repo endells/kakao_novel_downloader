@@ -354,7 +354,10 @@ class Engine:
             row = self.episode_record(sid, ep['pid'])
             if row and row['status'] == 'completed' and self.valid_file(row):
                 # 새 회차 삽입으로 목록 순번이 달라져도 EPUB은 현재 공식 순서로 정렬.
-                self.record(sid, ep, 'completed')
+                # 재확인은 저장 이벤트가 아닙니다. 순번/제목만 동기화합니다.
+                with self.connect() as db:
+                    db.execute('UPDATE episodes SET number=?,title=? WHERE sid=? AND pid=?',
+                               (ep['number'], ep['title'], sid, ep['pid']))
                 continue
             if count >= cfg['max_per_title']:
                 self.set_work(sid, 'limit', '작품당 실행 한도 도달 — 다음 실행에서 이어받습니다.')

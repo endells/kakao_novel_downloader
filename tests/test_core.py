@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from kakao_novel_downloader.client import Error, AuthError, SchemaError, TicketUncertain, normalize_episodes, extract_paragraphs, parse_cookies, series_id
@@ -62,6 +62,24 @@ class EngineTests(unittest.TestCase):
         self.engine = Engine(self.root / 'db.sqlite', lambda *a, **kw: self.client)
         self.cfg = config({'download_path': str(self.root / 'output')})
         self.engine.analyze('123', 'fake')
+
+    def test_saved_time_survives_recheck_and_history_queries(self):
+        self.register(start=2, end=2)
+        with patch('kakao_novel_downloader.core.now', return_value='2026-11-20T12:00:00+09:00'):
+            self.run_once()
+        original = self.engine.episode_record(123, 2)
+        self.assertEqual('completed', original['status'])
+        self.client.eps[1]['title'] = '변경된 제목'
+        self.client.eps[1]['number'] = 99
+        with patch('kakao_novel_downloader.core.now', return_value='2026-12-06T21:00:00+09:00'):
+            self.run_once()
+            self.engine.snapshot()
+            self.engine.history()
+        current = self.engine.episode_record(123, 2)
+        self.assertEqual(original['updated'], current['updated'])
+        self.assertEqual(99, current['number'])
+        self.assertEqual('변경된 제목', current['title'])
+        self.assertEqual([2], self.client.text_calls)
 
     def tearDown(self):
         self.tmp.cleanup()

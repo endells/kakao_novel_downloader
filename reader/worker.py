@@ -83,7 +83,7 @@ def grab(page, path, pos):
         raw = page.screenshot(type='png', timeout=8000)
         with Image.open(io.BytesIO(raw)) as im:
             w, h = im.size
-            inner = im.crop((w//12, h//8, 11*w//12, 7*h//8)).convert('L')
+            inner = im.crop((w//22, h//40, 21*w//22, 9*h//10)).convert('L')
             low, high = inner.getextrema()
             if high-low < 18:
                 last = None

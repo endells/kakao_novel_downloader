@@ -5,13 +5,14 @@ import re
 from urllib.parse import urlparse
 from pathlib import Path
 
-from flask import jsonify, render_template, session
+from flask import jsonify, render_template, session, send_file
 from framework import F, Job
 from plugin import PluginModuleBase
 
 from .client import Error, Client, parse_cookies, series_id
 from .core import DEFAULTS, Engine, config
 from .storage import atomic_bytes
+from .mobile import Mobile
 
 
 class ModuleBasic(PluginModuleBase):
@@ -22,6 +23,7 @@ class ModuleBasic(PluginModuleBase):
         self.engine = Engine(Path(F.config['path_data']) / 'db' / 'kakao_novel_downloader.db')
         self.cookie_path = self.engine.db_path.parent / 'kakao_novel_downloader_cookie.json'
         self.engine.client_factory = self.make_client
+        self.mobile = Mobile(self.engine)
 
     def raw_config(self):
         values = {k: self.P.ModelSetting.get(k) or v for k, v in DEFAULTS.items()}
@@ -91,18 +93,19 @@ class ModuleBasic(PluginModuleBase):
                 if self.engine.active:
                     self.engine.event(None, '[스케줄] 건너뜀: 다른 작업 진행 중', 'warning')
                     return
+                cfg['_mobile_schedule'] = self.mobile
                 self.engine.start(cfg, self.read_cookie(), source='스케줄')
             except Exception as exc:
                 self.engine.event(None, '[스케줄] 시작 실패: ' + (str(exc) if isinstance(exc, Error) else type(exc).__name__), 'error')
 
     def process_menu(self, sub, req):
-        if sub not in ('works', 'add', 'copy', 'setting', 'history', 'logs'):
+        if sub not in ('works', 'add', 'mobile', 'copy', 'setting', 'history', 'logs'):
             sub = 'works'
         if not session.get('kakao_novel_csrf'):
             session['kakao_novel_csrf'] = secrets.token_urlsafe(32)
         return render_template('kakao_novel_downloader_basic.html', page=sub,
             package_name=self.P.package_name, cfg=self.raw_config(),
-            csrf=session['kakao_novel_csrf'], cookie_saved=self.cookie_path.is_file())
+            csrf=session['kakao_novel_csrf'], socket_dir=str(self.mobile.directory), cookie_saved=self.cookie_path.is_file())
 
     def process_command(self, command, arg1=None, arg2=None, arg3=None, req=None):
         expected = session.get('kakao_novel_csrf', '')
@@ -110,6 +113,54 @@ class ModuleBasic(PluginModuleBase):
         if req is None or req.method != 'POST' or not expected or not secrets.compare_digest(expected, given):
             return jsonify(ret='error', msg='페이지를 새로고침한 후 다시 시도하세요.'), 403
         try:
+            if command == 'visit':
+                # 페이지를 실제로 열었을 때 한 번만 확인한다. 4초마다 갱신되는 상태 조회와 분리.
+                if not self.cookie_path.is_file():
+                    return jsonify(ret='success', msg='쿠키 미설정 · 저장해 둔 파일은 받을 수 있습니다.')
+                with self.engine.connect() as db:
+                    row = db.execute('SELECT sid FROM catalog ORDER BY rowid DESC LIMIT 1').fetchone()
+                if not row:
+                    return jsonify(ret='success', msg='첫 작품을 조회하면 접속할 때 로그인을 확인합니다.')
+                if self.engine.active:
+                    return jsonify(ret='success', msg='작업 중 · 응답에서 갱신된 쿠키를 저장합니다.')
+                with self.engine.operation():
+                    previous = self.read_cookie()
+                    cli = self.make_client(previous)
+                    try:
+                        cli.timeout = (3, 6)
+                        cli.tickets(row['sid'])
+                    finally:
+                        cli.close()
+                    updated = previous != self.read_cookie()
+                return jsonify(ret='success', msg='로그인 조회 성공 · ' + ('쿠키 갱신됨' if updated else '기존 쿠키 유지'))
+            if command == 'mobile_shelf':
+                return jsonify(ret='success', **self.mobile.shelf())
+            if command == 'mobile_ping':
+                self.mobile.ping()
+                return jsonify(ret='success', msg='도우미에 연결되었습니다.')
+            if command == 'mobile_catalog':
+                data = self.engine.analyze(arg1, self.read_cookie())
+                return jsonify(ret='success', data={k:data[k] for k in ('title','sid','episodes','waitfree_charged')})
+            if command in ('mobile_run', 'mobile_plan'):
+                plan = self.mobile.plans(json.loads(arg1 or '{}'))
+                if command == 'mobile_plan':
+                    self.mobile.save_plan(plan)
+                    return jsonify(ret='success', msg='예약 범위를 저장했습니다. 설정에서 자동 확인을 켜면 실행됩니다.')
+                self.mobile.start(config(self.raw_config()), self.read_cookie, plan)
+                return jsonify(ret='success', msg='회차별 열람권 확인과 화면 저장을 시작합니다.')
+            if command == 'mobile_cancel':
+                self.mobile.remove_plan(int(arg1))
+                return jsonify(ret='success', msg='휴대폰 저장 예약을 해제했습니다.')
+            if command == 'mobile_ocr':
+                self.mobile.start(config(self.raw_config()), ocr_only=(int(arg1), int(arg2)))
+                return jsonify(ret='success', msg='저장된 화면을 한글로 판독합니다. 카카오에 접속하지 않습니다.')
+            if command == 'mobile_file':
+                path, name = self.mobile.artifact(config(self.raw_config()), int(arg1), int(arg2), arg3)
+                response = send_file(path, mimetype='application/octet-stream', as_attachment=True,
+                                     download_name=name, conditional=False, etag=False)
+                response.headers['Cache-Control'] = 'private, no-store'
+                response.headers['X-Content-Type-Options'] = 'nosniff'
+                return response
             if command == 'browse_path':
                 path = Path(os.path.normpath(str(arg1 or '/').strip() or '/'))
                 if not path.is_absolute():

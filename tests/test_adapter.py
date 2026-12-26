@@ -174,7 +174,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(before, self.call('logs').get_json()['rows'])
 
     def test_all_templates_render_and_script_parses(self):
-        for page in ('works','add','copy','setting','history','logs'):
+        for page in ('works','add','mobile','copy','setting','history','logs'):
             with self.app.test_request_context('/'):
                 output=self.mod.process_menu(page,request)
             self.assertIn('카카오소설 다운로더',output)

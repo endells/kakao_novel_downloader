@@ -1,0 +1,13 @@
+services:
+  kakao-reader:
+    build: .
+    user: "${FF_UID:?FF_UID required}:${FF_GID:?FF_GID required}"
+    init: true
+    restart: unless-stopped
+    shm_size: 512mb
+    mem_limit: 1400m
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - "${SOCKET_DIR:?SOCKET_DIR required}:/run/reader"

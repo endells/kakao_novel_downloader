@@ -82,11 +82,18 @@ def parse_cookies(raw):
                 item['expires'] = int(expiry)
             except (TypeError, ValueError, OverflowError):
                 raise Error('쿠키 만료 시각 형식이 올바르지 않습니다.') from None
+        if item.get('expires') == -1:
+            item.pop('expires')
         for key in ('secure', 'discard'):
             if key in row:
                 item[key] = row[key] is True
         if 'rest' in row and isinstance(row['rest'], dict):
             item['rest'] = {k: v for k, v in row['rest'].items() if k in ('HttpOnly', 'SameSite')}
+        if row.get('httpOnly') is True:
+            item.setdefault('rest', {})['HttpOnly'] = None
+        same = str(row.get('sameSite', '')).lower()
+        if same in ('strict', 'lax', 'none', 'no_restriction'):
+            item.setdefault('rest', {})['SameSite'] = 'None' if same == 'no_restriction' else same.capitalize()
         if row.get('hostOnly') is True:
             item['hostOnly'] = True
         clean.append(item)
@@ -131,6 +138,9 @@ def normalize_episodes(rows):
         seen.add(pid)
         episodes.append(dict(pid=pid, cursor=cursor, order=order, title=str(item.get('title') or pid),
                              access=availability(item)))
+        expiry = ((item.get('service_property') or {}).get('purchase_info') or {}).get('rent_expire_dt')
+        if expiry and episodes[-1]['access'] == 'rented':
+            episodes[-1]['expires'] = str(expiry)
     if len({e['order'] for e in episodes}) != len(episodes):
         raise SchemaError('공식 목록 순서가 중복됩니다. 회차를 임의 정렬하지 않습니다.')
     episodes.sort(key=lambda e: e['order'])
@@ -158,6 +168,7 @@ class Client:
                 self.session.cookies.set(**cookie)
             if cookie['name'] == '_kpdid':
                 self.device = cookie['value']
+        self.timeout = (10, 30)
         self.last_request = 0
         self.saved_cookies = self.cookie_snapshot() if on_cookies else None
 
@@ -175,6 +186,37 @@ class Client:
                 rest={k: v for k, v in cookie._rest.items() if k in ('HttpOnly', 'SameSite')}))
         return json.dumps(sorted(rows, key=lambda c: (c['domain'], c['path'], c['name'])),
                           ensure_ascii=False, sort_keys=True)
+
+    def apply_browser_cookies(self, before, after):
+        """브라우저가 실제로 변경한 카카오 쿠키만 현재 세션에 병합한다."""
+        allowed = ('kakao.com', 'page.kakao.com', 'bff-page.kakao.com')
+        def key(row):
+            return row['domain'], row['path'], row['name']
+        def mapping(rows):
+            return {key(row): row for row in rows if row['domain'].lstrip('.') in allowed}
+        old, new = mapping(before), mapping(after)
+        jar = self.session.cookies
+        for cookie in list(jar):
+            domain = cookie.domain.lstrip('.')
+            entry = (('.' if cookie.domain_specified else '') + domain, cookie.path, cookie.name)
+            if entry in old and old[entry] != new.get(entry):
+                jar.clear(cookie.domain, cookie.path, cookie.name)
+        for entry, row in new.items():
+            if old.get(entry) == row:
+                continue
+            if any(c in row['name'] + row['value'] + row['path'] for c in '\r\n\x00'):
+                raise Error('새 쿠키 형식을 확인할 수 없습니다.')
+            expires = row.get('expires', -1)
+            rest = {'HttpOnly': None} if row.get('httpOnly') else {}
+            if row.get('sameSite'):
+                rest['SameSite'] = row['sameSite']
+            cookie = requests.cookies.create_cookie(
+                name=row['name'], value=row['value'], domain=row['domain'], path=row['path'],
+                secure=row['secure'], expires=int(expires) if expires > 0 else None,
+                discard=expires < 0, rest=rest)
+            cookie.domain_specified = row['domain'].startswith('.')
+            jar.set_cookie(cookie)
+        self.persist_cookies()
 
     def persist_cookies(self):
         if self.on_cookies is not None:
@@ -201,7 +243,7 @@ class Client:
         self._pace()
         try:
             r = self.session.request('POST' if data is not None else 'GET', BFF + path,
-                params=params, data=data, timeout=(10, 30), allow_redirects=False)
+                params=params, data=data, timeout=self.timeout, allow_redirects=False)
         except requests.RequestException:
             raise Error('네트워크 연결 실패 또는 응답 시간 초과입니다.') from None
         # requests가 Set-Cookie를 반영한 직후 저장: 이후 본문 오류가 나도 갱신을 보존합니다.

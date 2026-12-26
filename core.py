@@ -310,6 +310,24 @@ class Engine:
             with self.connect() as db:
                 works = [dict(r) for r in db.execute('SELECT * FROM works WHERE '
                     "(? IS NULL AND enabled=1 AND status!='unsupported') OR sid=? ORDER BY sid", (only_sid, only_sid))]
+            mobile = cfg.get('_mobile_schedule')
+            if mobile is not None:
+                with self.connect() as db:
+                    plans = [dict(r) for r in db.execute('SELECT * FROM mobile_plans ORDER BY sid')]
+                # 같은 작품에서 기존 기다무 자동 차감과 동시에 실행하지 않는다.
+                works = [w for w in works if w['sid'] not in {p['sid'] for p in plans}]
+                for plan in plans:
+                    if self.stop_event.is_set():
+                        break
+                    try:
+                        mobile.ping()
+                        result = mobile.run(cli, cfg, plan)
+                        self.event(plan['sid'], '[휴대폰 예약] ' + result)
+                    except AuthError:
+                        raise
+                    except Exception as exc:
+                        reason = str(exc) if isinstance(exc, Error) else type(exc).__name__
+                        self.event(plan['sid'], '[휴대폰 예약] ' + reason, 'warning')
             for work in works:
                 if self.stop_event.is_set():
                     break

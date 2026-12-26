@@ -1,6 +1,8 @@
 import json
 import os
 import secrets
+import re
+from urllib.parse import urlparse
 from pathlib import Path
 
 from flask import jsonify, render_template, session
@@ -149,6 +151,19 @@ class ModuleBasic(PluginModuleBase):
                                scheduled=F.scheduler.is_include(self.get_scheduler_name()))
             if command == 'history':
                 return jsonify(ret='success', rows=self.engine.history(int(arg1) if arg1 else None))
+            if command == 'viewer_check':
+                sid = series_id(arg1)
+                match = re.fullmatch(r'/content/[1-9]\d*/viewer/([1-9]\d{0,14})/?', urlparse(str(arg1).strip()).path)
+                if not match:
+                    raise Error('카카오페이지에서 회차를 연 뒤 해당 뷰어 주소를 입력하세요.')
+                pid = int(match[1])
+                with self.engine.operation():
+                    cli = self.make_client(self.read_cookie())
+                    try:
+                        _, parts = cli.text_parts(sid, pid)
+                    finally:
+                        cli.close()
+                return jsonify(ret='success', msg='회차 %s · 텍스트 뷰어, 본문 %d개 조각. 실제 파일 저장 여부는 실행 시 확인됩니다.' % (pid, len(parts)))
             if command == 'analyze':
                 return jsonify(ret='success', data=self.engine.analyze(arg1, self.read_cookie()))
             if command == 'cached':

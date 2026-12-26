@@ -26,6 +26,10 @@ class SchemaError(Error):
     pass
 
 
+class UnsupportedViewer(Error):
+    """서버에서 명시한 저장 미지원 형식."""
+
+
 class TicketUncertain(Error):
     pass
 
@@ -309,34 +313,50 @@ class Client:
                     if count > 20 * 1024 * 1024:
                         raise Error('회차 본문 응답이 20MB를 초과했습니다.')
                     chunks.append(part)
-                return json.loads(b''.join(chunks))
+                raw = b''.join(chunks)
+                if not raw.strip():
+                    raise SchemaError('본문 서버가 빈 응답을 반환했습니다.')
+                if raw.lstrip().startswith(b'<'):
+                    raise SchemaError('본문 서버가 JSON 대신 HTML 또는 XML을 반환했습니다.')
+                return json.loads(raw)
         except requests.RequestException:
             raise Error('회차 본문 전송이 중단되었습니다.') from None
+        except UnicodeDecodeError:
+            raise SchemaError('본문 응답을 텍스트로 읽을 수 없습니다.') from None
         except ValueError:
-            raise SchemaError('본문이 지원하는 JSON 형식이 아닙니다.') from None
+            raise SchemaError('본문 JSON 형식이 올바르지 않습니다.') from None
 
-    def text(self, sid, pid):
+    def text_parts(self, sid, pid):
         body = self.api('/api/gateway/api/v1/viewer/data',
                         params=dict(series_id=sid, product_id=pid))
         # 현재 API는 snake_case이며 type이 없다. 기존 camelCase 응답도 지원한다.
         viewer = body.get('viewer_data', body.get('viewerData'))
         if not isinstance(viewer, dict):
             raise SchemaError('본문 API에 viewer_data / viewerData 객체가 없습니다.')
+        if viewer.get('encrypted') in (True, 1, 'true', '1'):
+            raise UnsupportedViewer('암호화된 본문이라 TXT로 저장할 수 없습니다. 카카오페이지에서 열어 주세요.')
         if viewer.get('type') not in (None, 'TextViewerData') or 'imageDownloadData' in viewer:
-            raise SchemaError('텍스트 뷰어 형식이 아닙니다. 이미지·암호화 콘텐츠는 처리하지 않습니다.')
+            raise SchemaError('지원하는 텍스트 뷰어 형식이 아닙니다.')
         contents = viewer.get('contents_list', viewer.get('contentsList'))
         server = viewer.get('ats_server_url', viewer.get('atsServerUrl'))
         if not isinstance(contents, list) or not contents or not isinstance(server, str):
             raise SchemaError('소설 본문 목록(contents_list) 또는 서버 주소(ats_server_url)가 없습니다.')
+        return server, contents
+
+    def text(self, sid, pid):
+        server, contents = self.text_parts(sid, pid)
         paragraphs = []
-        for part in contents:
+        for index, part in enumerate(contents, 1):
             secure = part.get('secure_url', part.get('secureUrl')) if isinstance(part, dict) else None
             if not isinstance(secure, str) or not secure:
                 raise SchemaError('일부 본문 주소가 없습니다. 불완전한 회차는 저장하지 않습니다.')
             # secure_url은 상대 경로뿐 아니라 '.json?...' 같은 접미사일 수 있다.
             # 서버가 준 서명 URL을 경로 정규화하거나 임의의 '/'를 삽입하지 않는다.
             url = secure if secure.startswith(('https://', 'http://')) else server + secure
-            data = self.content_json(url)
+            try:
+                data = self.content_json(url)
+            except SchemaError as exc:
+                raise SchemaError('회차 %s · 본문 %d/%d · %s' % (pid, index, len(contents), exc)) from None
             info = data.get('contentInfo') if isinstance(data, dict) else None
             nodes = info.get('paragraphList') if isinstance(info, dict) else None
             if not isinstance(nodes, list):

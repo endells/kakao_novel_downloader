@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from .client import Client, Error, AuthError, SchemaError, TicketUncertain, KST, series_id
+from .client import Client, Error, AuthError, SchemaError, UnsupportedViewer, TicketUncertain, KST, series_id
 from .storage import atomic_bytes, build_epub, digest, safe_name
 from .copying import Copier
 
@@ -309,7 +309,7 @@ class Engine:
         try:
             with self.connect() as db:
                 works = [dict(r) for r in db.execute('SELECT * FROM works WHERE '
-                    '(? IS NULL AND enabled=1) OR sid=? ORDER BY sid', (only_sid, only_sid))]
+                    "(? IS NULL AND enabled=1 AND status!='unsupported') OR sid=? ORDER BY sid", (only_sid, only_sid))]
             for work in works:
                 if self.stop_event.is_set():
                     break
@@ -385,6 +385,9 @@ class Engine:
                 break
             with self.lock:
                 self.state['episode'] = ep['title']
+            if row and row['status'] == 'unsupported' and ep['access'] == 'locked':
+                self.set_work(sid, 'unsupported', ep['title'] + ' — 기존에 저장 불가로 확인된 회차입니다. 새 이용권을 사용하지 않았습니다.', ep['pid'])
+                break
             reopen = False
             if ep['access'] == 'locked':
                 ready = cli.ready(ep['pid'])
@@ -454,6 +457,14 @@ class Engine:
                     path = Path(row['path'])
                 atomic_bytes(path, text.encode('utf-8'))
                 self.record(sid, ep, 'completed', path=str(path), sha256=digest(path))
+            except UnsupportedViewer as exc:
+                reason = str(exc)
+                if not row or row['status'] != 'unsupported':
+                    self.record(sid, ep, 'unsupported', reason)
+                msg = '%s (회차 ID %s) — %s 이 작품의 자동 확인을 보류합니다.' % (ep['title'], ep['pid'], reason)
+                self.set_work(sid, 'unsupported', msg, ep['pid'])
+                self.event(sid, msg, 'warning')
+                break
             except (Error, OSError) as exc:
                 if recover and not isinstance(exc, AuthError):
                     reason = str(exc) if isinstance(exc, Error) else 'TXT 저장 경로와 권한을 확인하세요.'

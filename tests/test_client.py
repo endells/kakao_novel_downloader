@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from kakao_novel_downloader.client import Client, Error, AuthError, TicketUncertain, SchemaError
+from kakao_novel_downloader.client import UnsupportedViewer, Client, Error, AuthError, TicketUncertain, SchemaError
 
 
 COOKIE = '[{"name":"_kau","value":"test-only","domain":".kakao.com"}]'
@@ -53,6 +53,25 @@ class ClientTests(unittest.TestCase):
         urls = [call.args[0] for call in self.client.content_json.call_args_list]
         self.assertEqual(['https://dn-img-page.kakao.com/sdownload/resource.json?part=cover',
                          'https://dn-img-page.kakao.com/sdownload/resource.json?token=a%2Fb%2Bc'], urls)
+
+    def test_protected_viewer_stops_before_any_body_request(self):
+        self.response({'viewer_data': {'encrypted': True, 'ats_server_url': 'https://cdn.kakao.com',
+            'contents_list': [{'secure_url': '/secret'}]}})
+        self.client.content_json = Mock()
+        with self.assertRaisesRegex(UnsupportedViewer, '암호화'):
+            self.client.text(56505778, 56505832)
+        self.client.content_json.assert_not_called()
+
+    def test_non_json_reports_part_without_content_or_url(self):
+        self.response({'viewer_data': {'encrypted': False, 'ats_server_url': 'https://cdn.kakao.com',
+            'contents_list': [{'secure_url': '/one'}, {'secure_url': '/two?secret'}]}})
+        with patch('kakao_novel_downloader.client.requests.get') as get:
+            response = get.return_value.__enter__.return_value
+            response.status_code = 200
+            response.iter_content.side_effect = [[b'{"contentInfo":{"paragraphList":[]}}'], [b'<html>secret</html>']]
+            with self.assertRaisesRegex(SchemaError, '2/2.*HTML') as err:
+                self.client.text(1, 2)
+            self.assertNotIn('secret', str(err.exception))
 
     def test_current_viewer_denial_not_ignored(self):
         for code in (-100, 123):

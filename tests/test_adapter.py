@@ -95,6 +95,20 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn('DO-NOT-EXPOSE',rendered)
         self.assertNotIn('cookie',self.P.ModelSetting.values)
 
+    def test_viewer_check_accepts_only_episode_url_and_requests_metadata_only(self):
+        with patch.object(self.mod, 'read_cookie', return_value='fake'), patch.object(self.mod, 'make_client') as factory:
+            self.assertEqual('error', self.call('viewer_check', '56505778').get_json()['ret'])
+            factory.assert_not_called()
+            cli = factory.return_value
+            cli.text_parts.return_value = ('https://cdn.kakao.com', [{'secure_url':'secret'}])
+            data = self.call('viewer_check', 'https://page.kakao.com/content/56505778/viewer/69414861/').get_json()
+            self.assertEqual('success', data['ret'])
+            self.assertNotIn('secret', str(data))
+            cli.text_parts.assert_called_once_with(56505778, 69414861)
+            cli.rent_waitfree.assert_not_called()
+            cli.text.assert_not_called()
+            cli.close.assert_called_once()
+
     def test_schedule_disable_and_unknown_commands(self):
         cfg=dict(download_path=self.tmp.name,basic_auto_start=True)
         self.assertEqual('success',self.call('save',json.dumps(cfg)).get_json()['ret'])

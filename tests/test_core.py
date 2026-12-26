@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from kakao_novel_downloader.client import Error, AuthError, SchemaError, TicketUncertain, normalize_episodes, extract_paragraphs, parse_cookies, series_id
+from kakao_novel_downloader.client import UnsupportedViewer, Error, AuthError, SchemaError, TicketUncertain, normalize_episodes, extract_paragraphs, parse_cookies, series_id
 from kakao_novel_downloader.core import Engine, config
 from kakao_novel_downloader.storage import atomic_bytes
 
@@ -274,6 +274,24 @@ class EngineTests(unittest.TestCase):
             db.execute("ALTER TABLE works DROP COLUMN blocked_pid")
         self.engine = Engine(self.root / 'db.sqlite')
         self.assertEqual(2, self.work()['blocked_pid'])
+
+    def test_protected_rental_pauses_only_this_work_and_never_recharges(self):
+        self.register()
+        self.client.eps[1]['access'] = 'rented'
+        self.client.text = Mock(side_effect=UnsupportedViewer('암호화된 본문'))
+        self.run_once()
+        self.assertEqual('unsupported', self.work()['status'])
+        self.assertEqual(2, self.work()['blocked_pid'])
+        self.assertEqual(0, self.work()['completed'])
+        self.assertFalse(list(self.root.rglob('*.txt')))
+        self.engine = Engine(self.root / 'db.sqlite', lambda *a, **kw: self.client)
+        self.run_once()
+        self.client.text.assert_called_once_with(123, 2)
+        self.client.eps[1]['access'] = 'locked'
+        self.engine.run(dict(self.cfg, _recover_pid=2), 'fake', 123)
+        self.assertEqual('unsupported', self.work()['status'])
+        self.assertFalse(self.client.ticket_calls)
+        self.assertIsNone(self.engine.episode_record(123, 3))
 
     def test_no_duplicate_after_restart(self):
         self.register(2, 2)

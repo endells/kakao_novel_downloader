@@ -12,7 +12,7 @@
 .kn-guide{border:1px solid #8884;border-radius:8px;padding:16px;margin:12px 0 20px}.kn-guide p{margin:8px 0}.kn-current{padding:10px 12px;border-left:3px solid #e4bd38;background:#e4bd3810;white-space:pre-wrap}.kn #copy-editor h5{margin-top:24px;font-weight:700}.kn-guide code{color:inherit;overflow-wrap:anywhere}.kn #copy-editor .kn-help{font-size:14px;opacity:.88}
 </style>
 <div class="kn">
-  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.2.7</small><h2>카카오소설 다운로더</h2><p>원하는 회차부터 차근차근. 기다무 충전 후 다음 회차를 이어받습니다.</p></div>
+  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.2.8</small><h2>카카오소설 다운로더</h2><p>원하는 회차부터 차근차근. 기다무 충전 후 다음 회차를 이어받습니다.</p></div>
   <div class="kn-nav">
     {% for key,label in [('works','내 작품 / 진행'),('add','작품 등록 / 수동'),('copy','시즌별 파일 복사'),('setting','설정 / 스케줄'),('history','이력 / 오류'),('logs','실행 로그')] %}
     <a href="/{{ package_name }}/basic/{{ key }}" class="{{ 'active' if page==key else '' }}">{{ label }}</a>
@@ -24,7 +24,7 @@
   <div id="works"></div>
   <div class="kn-card"><h5>최근 작업 기록 <small class="kn-muted">한국 시각</small></h5><div class="kn-log" id="logs"></div></div>
   {% elif page == 'add' %}
-  <div class="kn-card"><label for="work-url">작품 URL 또는 작품 번호</label><div class="kn-actions"><input id="work-url" type="text" style="flex:1;min-width:220px" placeholder="https://page.kakao.com/content/작품번호"><button class="kn-btn primary" id="analyze">작품 분석</button></div><p class="kn-help">회차 목록 전체를 확인합니다. 분석만으로는 이용권을 사용하지 않습니다.</p></div>
+  <div class="kn-card"><label for="work-url">작품 URL 또는 작품 번호</label><div class="kn-actions"><input id="work-url" type="text" style="flex:1;min-width:220px" placeholder="https://page.kakao.com/content/작품번호"><button class="kn-btn primary" id="analyze">작품 분석</button><button class="kn-btn" id="viewer-check">회차 형식 확인</button></div><p class="kn-help">작품 분석은 전체 목록을 확인합니다. 회차를 연 주소(/viewer/ 포함)를 붙여 넣고 ‘회차 형식 확인’을 누르면 이용권 사용 없이 해당 회차의 뷰어 형식을 확인합니다.</p></div>
   <div class="kn-card" id="analysis" hidden><h4 id="analysis-title"></h4><p id="analysis-info" class="kn-help"></p>
     <div class="kn-grid"><div><label for="start-episode">시작 회차</label><select id="start-episode"></select></div><div><label for="end-episode">종료 회차</label><select id="end-episode"></select></div></div>
     <p class="kn-help">목록 순번은 외전·특별편을 포함한 카카오 목록 순서입니다. 제목의 “100화”와 순번 100이 다를 수 있으니 회차 제목을 확인하세요. 시작 회차 자체를 포함합니다.</p>
@@ -129,7 +129,7 @@ const endpoint={{ ('/' + package_name + '/ajax/basic/command')|tojson }};
 const token={{ csrf|tojson }}, page={{ page|tojson }};
 const $id=id=>document.getElementById(id);
 let analysis=null, polling=false;
-const labels={ready:'대기',running:'진행 중',waiting:'충전 대기',ineligible:'기다무 확인 필요',attention:'확인 필요',locked:'잠금 대기',limit:'실행 한도',caught_up:'최신 / 범위 완료',auth:'쿠키 만료',error:'오류',paused:'중지',completed:'저장 완료',ticket_pending:'이용권 확인 필요',ticket_uncertain:'대여 결과 확인 필요',rented:'대여됨 / 본문 재시도',failed:'실패',missing:'파일 / 대여 확인 필요',retry:'재시도 대기'};
+const labels={unsupported:'저장 불가 · 자동 확인 보류',ready:'대기',running:'진행 중',waiting:'충전 대기',ineligible:'기다무 확인 필요',attention:'확인 필요',locked:'잠금 대기',limit:'실행 한도',caught_up:'최신 / 범위 완료',auth:'쿠키 만료',error:'오류',paused:'중지',completed:'저장 완료',ticket_pending:'이용권 확인 필요',ticket_uncertain:'대여 결과 확인 필요',rented:'대여됨 / 본문 재시도',failed:'실패',missing:'파일 / 대여 확인 필요',retry:'재시도 대기'};
 const access={free:'무료',owned:'소장',rented:'대여',locked:'잠금'};
 function notice(msg,error=false){const el=$id('kn-message');el.hidden=false;el.textContent=msg;el.classList.toggle('error',error);}
 async function call(command,arg1='',arg2=''){
@@ -154,6 +154,11 @@ async function update(){if(polling||page!=='works')return;polling=true;try{
     card.append(node('p','작품 '+w.sid+' · '+w.completed+'개 저장 · '+(w.waitfree?'기다무 사용':'기다무 꺼짐')+' · '+(labels[w.status]||w.status),'kn-help'));
     card.append(node('p',w.message||'실행 준비 완료'));
     const row=node('div',undefined,'kn-actions');
+    if(w.status==='unsupported' && w.blocked_pid){
+      const viewer=node('a','카카오페이지에서 열기','kn-btn primary');
+      viewer.href='https://page.kakao.com/content/'+w.sid+'/viewer/'+w.blocked_pid+'/';
+      viewer.target='_blank';viewer.rel='noopener noreferrer';row.append(viewer);
+    }
     if(w.status==='attention' && w.blocked_pid){
       card.append(node('p','회차 ID '+w.blocked_pid+' · 먼저 기존 권한으로 복구해 보세요. 카카오페이지에서 대여 여부를 확인한 뒤에만 재사용을 허용하세요.','kn-help'));
       row.append(button('이용권 없이 복구',async()=>{
@@ -165,7 +170,11 @@ async function update(){if(polling||page!=='works')return;polling=true;try{
         }
       }));
     }
-    row.append(button('지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},!w.blocked_pid));
+    if(w.status==='unsupported' && w.blocked_pid){
+      row.append(button('이 회차만 재확인',async()=>{notice((await call('recover',w.sid,w.blocked_pid)).msg);await update();}));
+    }else{
+      row.append(button('지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},!w.blocked_pid));
+    }
     const edit=node('a','시작 / 종료 회차 변경','kn-btn');edit.href={{ ('/' + package_name + '/basic/add?sid=')|tojson }}+w.sid;row.append(edit);
     row.append(button(w.enabled?'자동 대상 해제':'자동 대상 등록',async()=>{await call('toggle',w.sid,w.enabled?'0':'1');await update();}));
     row.append(button('EPUB 다시 만들기',async()=>notice((await call('epub',w.sid)).msg)));
@@ -186,6 +195,7 @@ function showAnalysis(data){analysis=data;$id('analysis').hidden=false;$id('anal
 async function register(run){if(!analysis)throw new Error('작품을 먼저 분석하세요.');const result=await call('register',JSON.stringify({sid:analysis.sid,start_pid:Number($id('start-episode').value),end_pid:$id('end-episode').value?Number($id('end-episode').value):null,waitfree:$id('waitfree').checked}));notice(result.msg);if(run)notice((await call('run',analysis.sid)).msg);}
 async function history(){const rows=(await call('history',$id('history-sid').value.trim())).rows,box=$id('history');box.replaceChildren();for(const r of rows){const tr=node('tr');tr.append(node('td',r.sid+' / '+r.number+' · '+r.title),node('td',labels[r.status]||r.status),node('td',r.message||r.path||''),node('td',time(r.updated)));const td=node('td');if(['ticket_pending','ticket_uncertain','missing'].includes(r.status)){td.append(button('확인 후 재시도',async()=>{if(confirm('카카오에서 대여 내역과 파일을 확인하셨나요?\n잠금 상태이면 다음 실행에서 기다무를 다시 사용할 수 있습니다.')){await call('acknowledge',r.sid,r.pid);await history();}}));}tr.append(td);box.append(tr);}}
 bind('run-all',async()=>{notice((await call('run')).msg);await update();});bind('stop',async()=>{notice((await call('stop')).msg);await update();});
+bind('viewer-check',async()=>{notice('회차 형식을 확인하고 있습니다.');notice((await call('viewer_check',$id('work-url').value.trim())).msg);});
 bind('analyze',async()=>{notice('작품과 전체 회차 목록을 확인 중입니다.');showAnalysis((await call('analyze',$id('work-url').value.trim())).data);notice('분석 완료. 시작 회차를 확인한 후 저장하세요.');});
 bind('register',()=>register(false));bind('register-run',()=>register(true));
 bind('folder',async()=>{if(typeof globalSelectLocalFolder!=='function')throw new Error('이 FF 버전은 폴더 선택 창을 제공하지 않습니다. 경로를 직접 입력하세요.');const data=await call('browse_path',$id('download_path').value.trim()||'/');globalSelectLocalFolder('다운로드 폴더',data.path,p=>{if(typeof p!=='string'||!p.trim())return;$id('download_path').value=p.trim();notice('폴더를 선택했습니다. 설정 저장을 눌러 적용하세요.');});});

@@ -69,6 +69,16 @@ class Engine:
                     level TEXT NOT NULL, message TEXT NOT NULL);
             ''')
 
+            db.execute('BEGIN IMMEDIATE')
+            if 'blocked_pid' not in {r['name'] for r in db.execute('PRAGMA table_info(works)')}:
+                db.execute('ALTER TABLE works ADD COLUMN blocked_pid INTEGER')
+                # 구버전의 동일 제목 후보가 여러 개이면 다음 실행에서 회차를 확정합니다.
+                db.execute("""UPDATE works SET blocked_pid=(
+                    SELECT CASE WHEN COUNT(*)=1 THEN MIN(pid) END FROM episodes e
+                    WHERE e.sid=works.sid AND e.status IN ('missing','ticket_uncertain','ticket_pending')
+                    AND works.message='회차 확인 필요: ' || e.title)
+                    WHERE status='attention'""")
+
         self.copier = Copier(self)
 
     @contextmanager
@@ -109,10 +119,10 @@ class Engine:
                        (now(), sid, level, message))
             db.execute('DELETE FROM logs WHERE id < (SELECT COALESCE(MAX(id),0)-3000 FROM logs)')
 
-    def set_work(self, sid, status, message):
+    def set_work(self, sid, status, message, blocked_pid=None):
         with self.connect() as db:
-            db.execute('UPDATE works SET status=?,message=?,updated=? WHERE sid=?',
-                       (status, message, now(), sid))
+            db.execute('UPDATE works SET status=?,message=?,updated=?,blocked_pid=? WHERE sid=?',
+                       (status, message, now(), blocked_pid, sid))
 
     def snapshot(self):
         with self.lock:
@@ -173,7 +183,7 @@ class Engine:
                 db.execute('''INSERT INTO works(sid,title,start_pid,end_pid,waitfree,updated)
                     VALUES(?,?,?,?,?,?) ON CONFLICT(sid) DO UPDATE SET
                     title=excluded.title,start_pid=excluded.start_pid,end_pid=excluded.end_pid,
-                    waitfree=excluded.waitfree,status='ready',message='',updated=excluded.updated''',
+                    waitfree=excluded.waitfree,blocked_pid=NULL,status='ready',message='',updated=excluded.updated''',
                     (int(sid), data['title'], start_pid, end_pid, int(bool(waitfree)), now()))
         self.event(sid, '작품 등록/범위 변경 — 시작 회차 ID %s' % start_pid)
 
@@ -205,9 +215,12 @@ class Engine:
 
     def acknowledge(self, sid, pid):
         with self.operation(), self.connect() as db:
-            db.execute("UPDATE episodes SET status='retry',message='',updated=? "
+            changed = db.execute("UPDATE episodes SET status='retry',ticket_uid=NULL,message='',updated=? "
                        "WHERE sid=? AND pid=? AND status IN ('ticket_pending','ticket_uncertain','missing')",
                        (now(), int(sid), int(pid)))
+            if not changed.rowcount:
+                raise Error('회차 상태가 바뀌었습니다. 새로고침 후 다시 확인하세요.')
+            db.execute("UPDATE works SET blocked_pid=NULL,status='ready',message='재시도 허용됨 — 지금 실행 또는 다음 스케줄에서 확인합니다.' WHERE sid=? AND blocked_pid=?", (sid, pid))
         self.event(sid, '사용자가 회차 %s의 대여/파일 상태 확인 후 재시도를 허용했습니다.' % pid, 'warning')
 
     @staticmethod
@@ -303,6 +316,8 @@ class Engine:
                 sid = work['sid']
                 with self.lock:
                     self.state.update(sid=sid, episode='', message=work['title'] + ' 확인 중')
+                if cfg.get('_recover_pid') is not None and work['blocked_pid'] != cfg['_recover_pid']:
+                    raise Error('회차 상태가 바뀌었습니다. 작품 상태를 다시 확인하세요.')
                 try:
                     self.process_work(cli, work, cfg)
                 except AuthError:
@@ -333,6 +348,12 @@ class Engine:
         end = pids.index(work['end_pid']) + 1 if work['end_pid'] else len(pids)
         if start >= end:
             raise Error('설정된 회차 순서가 바뀌었습니다. 범위를 다시 확인하세요.')
+        recover = cfg.get('_recover_pid')
+        if recover is not None:
+            if work['blocked_pid'] != recover or recover not in pids[start:end]:
+                raise Error('중단 회차가 변경되었습니다. 작품 상태를 다시 확인하세요.')
+            start = pids.index(recover)
+            end = start + 1
         root = Path(cfg['download_path']).resolve()
         # 제목 변경에도 동일 작품 폴더 유지. 저장 경로를 바꾸면 새 루트에 저장.
         folder_name = work['folder'] or (safe_name(catalog['title']) + ' [%s]' % sid)
@@ -352,11 +373,11 @@ class Engine:
                 self.set_work(sid, 'paused', '중지 요청 — 다음 실행에서 이어받습니다.')
                 break
             row = self.episode_record(sid, ep['pid'])
-            if row and row['status'] == 'completed' and self.valid_file(row):
+            if row and row['status'] in ('completed', 'missing', 'retry') and self.valid_file(row):
                 # 새 회차 삽입으로 목록 순번이 달라져도 EPUB은 현재 공식 순서로 정렬.
                 # 재확인은 저장 이벤트가 아닙니다. 순번/제목만 동기화합니다.
                 with self.connect() as db:
-                    db.execute('UPDATE episodes SET number=?,title=? WHERE sid=? AND pid=?',
+                    db.execute("UPDATE episodes SET number=?,title=?,status='completed',message='' WHERE sid=? AND pid=?",
                                (ep['number'], ep['title'], sid, ep['pid']))
                 continue
             if count >= cfg['max_per_title']:
@@ -364,14 +385,27 @@ class Engine:
                 break
             with self.lock:
                 self.state['episode'] = ep['title']
+            reopen = False
             if ep['access'] == 'locked':
                 ready = cli.ready(ep['pid'])
                 already = (ready.get('single') or {}).get('is_done') is True
-                if not already:
-                    if row and row['status'] in ('ticket_pending', 'ticket_uncertain', 'rented', 'completed', 'missing'):
-                        status = 'missing' if row['status'] in ('completed', 'missing') else 'ticket_uncertain'
-                        self.record(sid, ep, status, '대여 또는 파일 상태를 확인하세요. 이용권을 다시 사용하지 않았습니다.')
-                        self.set_work(sid, 'attention', '회차 확인 필요: ' + ep['title'])
+                # 수동 복구는 이 회차에 이미 발급된 대여 확인값만 사용합니다.
+                reopen = bool(not already and recover and row and row['status'] in ('rented', 'ticket_uncertain')
+                              and row.get('ticket_uid') and not row.get('path'))
+                if not already and not reopen:
+                    if recover or (row and row['status'] in ('ticket_pending', 'ticket_uncertain', 'rented', 'completed', 'missing')):
+                        missing = bool(row and row['status'] in ('completed', 'missing'))
+                        status = 'missing' if missing else 'ticket_uncertain'
+                        if missing:
+                            reason = '기존 TXT가 없거나 내용이 변경됐습니다. 원본 경로와 파일을 확인하세요.'
+                        elif row and row.get('ticket_uid'):
+                            reason = '이전 대여 기록은 있지만 현재 열람권이 확인되지 않습니다. 기존 대여로 복구를 시도하세요.'
+                        else:
+                            reason = '이전 기다무 요청의 결과를 확인할 수 없습니다. 카카오페이지에서 대여 내역을 확인하세요.'
+                        reason += ' 새 이용권을 사용하지 않았습니다.'
+                        if not row or row['status'] != status or row['message'] != reason:
+                            self.record(sid, ep, status, reason)
+                        self.set_work(sid, 'attention', ep['title'] + ' — ' + reason, ep['pid'])
                         break
                     if not work['waitfree']:
                         self.set_work(sid, 'locked', '잠금 회차에서 대기 중 (기다무 사용 꺼짐): ' + ep['title'])
@@ -393,20 +427,20 @@ class Engine:
                         used = cli.rent_waitfree(ep['pid'])
                     except TicketUncertain as exc:
                         self.record(sid, ep, 'ticket_uncertain', str(exc))
-                        self.set_work(sid, 'attention', str(exc))
+                        self.set_work(sid, 'attention', ep['title'] + ' — ' + str(exc), ep['pid'])
                         break
                     tickets_used += 1
                     uid = used.get('ticket_uid')
                     if not uid:
                         self.record(sid, ep, 'ticket_uncertain', '기다무 응답에 대여 확인값이 없습니다.')
-                        self.set_work(sid, 'attention', '대여 내역 확인 필요')
+                        self.set_work(sid, 'attention', ep['title'] + ' — 대여 내역 확인 필요', ep['pid'])
                         break
                     self.record(sid, ep, 'rented', ticket_uid=str(uid))
                     self.event(sid, '기다무 사용: ' + ep['title'])
             # 완료/대여 기록의 파일이 없더라도 접근권이 있으면 이용권 없이 복구 가능.
             row = self.episode_record(sid, ep['pid'])
             try:
-                if row and row.get('ticket_uid') and row['status'] == 'rented':
+                if row and row.get('ticket_uid') and (row['status'] == 'rented' or reopen):
                     try:
                         cli.open_rental(sid, ep['pid'], row['ticket_uid'])
                     except SchemaError:
@@ -420,9 +454,18 @@ class Engine:
                     path = Path(row['path'])
                 atomic_bytes(path, text.encode('utf-8'))
                 self.record(sid, ep, 'completed', path=str(path), sha256=digest(path))
-            except (Error, OSError):
+            except (Error, OSError) as exc:
+                if recover and not isinstance(exc, AuthError):
+                    reason = str(exc) if isinstance(exc, Error) else 'TXT 저장 경로와 권한을 확인하세요.'
+                    self.set_work(sid, 'attention', ep['title'] + ' — 기존 권한으로 복구 실패 · ' + reason, ep['pid'])
+                    self.event(sid, '회차 복구 실패 · ' + reason, 'warning')
+                    break
                 # 사용된 대여권 기록은 유지해야 재시도 때 두 번 차감하지 않음.
-                status = row['status'] if row and row['status'] in ('rented','ticket_pending','ticket_uncertain') else 'failed'
+                status = 'failed'
+                if row and row['status'] in ('rented', 'ticket_pending', 'ticket_uncertain', 'missing'):
+                    status = row['status']
+                elif row and row['status'] == 'completed':
+                    status = 'missing'
                 self.record(sid, ep, status, '본문 저장 실패 — 다음 실행에서 접근권을 재확인합니다.')
                 raise
             count += 1
@@ -430,7 +473,10 @@ class Engine:
                 self.state['completed'] += 1
             self.event(sid, '저장 완료: ' + ep['title'])
         else:
-            self.set_work(sid, 'caught_up', '지정 범위 수집 완료' if work['end_pid'] else '현재 최신 회차까지 완료 — 새 회차를 계속 확인합니다.')
+            if recover:
+                self.set_work(sid, 'ready', '해당 회차 복구 완료 — 다음 실행에서 이어받습니다.')
+            else:
+                self.set_work(sid, 'caught_up', '지정 범위 수집 완료' if work['end_pid'] else '현재 최신 회차까지 완료 — 새 회차를 계속 확인합니다.')
         if cfg['make_epub']:
             self.export(sid, folder, catalog['title'])
 

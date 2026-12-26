@@ -12,7 +12,7 @@
 .kn-guide{border:1px solid #8884;border-radius:8px;padding:16px;margin:12px 0 20px}.kn-guide p{margin:8px 0}.kn-current{padding:10px 12px;border-left:3px solid #e4bd38;background:#e4bd3810;white-space:pre-wrap}.kn #copy-editor h5{margin-top:24px;font-weight:700}.kn-guide code{color:inherit;overflow-wrap:anywhere}.kn #copy-editor .kn-help{font-size:14px;opacity:.88}
 </style>
 <div class="kn">
-  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.2.6</small><h2>카카오소설 다운로더</h2><p>원하는 회차부터 차근차근. 기다무 충전 후 다음 회차를 이어받습니다.</p></div>
+  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.2.7</small><h2>카카오소설 다운로더</h2><p>원하는 회차부터 차근차근. 기다무 충전 후 다음 회차를 이어받습니다.</p></div>
   <div class="kn-nav">
     {% for key,label in [('works','내 작품 / 진행'),('add','작품 등록 / 수동'),('copy','시즌별 파일 복사'),('setting','설정 / 스케줄'),('history','이력 / 오류'),('logs','실행 로그')] %}
     <a href="/{{ package_name }}/basic/{{ key }}" class="{{ 'active' if page==key else '' }}">{{ label }}</a>
@@ -154,7 +154,18 @@ async function update(){if(polling||page!=='works')return;polling=true;try{
     card.append(node('p','작품 '+w.sid+' · '+w.completed+'개 저장 · '+(w.waitfree?'기다무 사용':'기다무 꺼짐')+' · '+(labels[w.status]||w.status),'kn-help'));
     card.append(node('p',w.message||'실행 준비 완료'));
     const row=node('div',undefined,'kn-actions');
-    row.append(button('지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},true));
+    if(w.status==='attention' && w.blocked_pid){
+      card.append(node('p','회차 ID '+w.blocked_pid+' · 먼저 기존 권한으로 복구해 보세요. 카카오페이지에서 대여 여부를 확인한 뒤에만 재사용을 허용하세요.','kn-help'));
+      row.append(button('이용권 없이 복구',async()=>{
+        notice((await call('recover',w.sid,w.blocked_pid)).msg);await update();
+      },true));
+      row.append(button('대여 확인 후 재시도 허용',async()=>{
+        if(confirm(w.title+' · 회차 ID '+w.blocked_pid+'\n'+w.message+'\n카카오에서 대여 내역과 원본 파일을 확인하셨나요? 다음 수동 또는 자동 실행에서 잠겨 있으면 기다무가 다시 사용될 수 있습니다.')){
+          notice((await call('acknowledge',w.sid,w.blocked_pid)).msg);await update();
+        }
+      }));
+    }
+    row.append(button('지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},!w.blocked_pid));
     const edit=node('a','시작 / 종료 회차 변경','kn-btn');edit.href={{ ('/' + package_name + '/basic/add?sid=')|tojson }}+w.sid;row.append(edit);
     row.append(button(w.enabled?'자동 대상 해제':'자동 대상 등록',async()=>{await call('toggle',w.sid,w.enabled?'0':'1');await update();}));
     row.append(button('EPUB 다시 만들기',async()=>notice((await call('epub',w.sid)).msg)));

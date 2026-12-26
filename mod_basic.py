@@ -158,6 +158,14 @@ class ModuleBasic(PluginModuleBase):
                 self.engine.register(int(raw['sid']), int(raw['start_pid']), raw.get('end_pid'),
                                      raw.get('waitfree') is True)
                 return jsonify(ret='success', msg='작품을 저장했습니다. 내 작품에서 실행하세요.')
+            if command == 'recover':
+                sid, pid = int(arg1), int(arg2)
+                if sid <= 0 or pid <= 0:
+                    raise Error('작품 및 회차 번호를 확인하세요.')
+                cfg = config(self.raw_config())
+                cfg['_recover_pid'] = pid
+                self.engine.start(cfg, self.read_cookie(), sid, source='회차 복구')
+                return jsonify(ret='success', msg='새 이용권 없이 중단된 회차만 다시 확인합니다.')
             if command == 'run':
                 self.engine.start(config(self.raw_config()), self.read_cookie(), int(arg1) if arg1 else None)
                 return jsonify(ret='success', msg='다운로드를 시작했습니다.')

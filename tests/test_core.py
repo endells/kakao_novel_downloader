@@ -205,6 +205,76 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([2], self.client.ticket_calls)
         self.assertEqual('missing', self.engine.episode_record(123, 2)['status'])
 
+    def test_recover_issued_ticket_without_second_charge_or_next_episode(self):
+        self.register()
+        self.client.fail_text.add(2)
+        self.run_once()
+        self.client.eps[1]['access'] = 'locked'
+        self.client.charged = True
+        self.client.fail_text.clear()
+        self.run_once()
+        self.assertEqual(2, self.work()['blocked_pid'])
+        self.assertIn('이전 대여', self.work()['message'])
+        self.assertNotIn('private-ticket', str(self.engine.snapshot()))
+        self.engine.run(dict(self.cfg, _recover_pid=2), 'fake', 123)
+        self.assertEqual([2, 2], self.client.open_calls)
+        self.assertEqual([2], self.client.ticket_calls)
+        self.assertEqual('completed', self.engine.episode_record(123, 2)['status'])
+        self.assertIsNone(self.work()['blocked_pid'])
+        self.assertIsNone(self.engine.episode_record(123, 3))
+        with self.assertRaises(Error):
+            self.engine.run(dict(self.cfg, _recover_pid=2), 'fake', 123)
+
+    def test_recover_unknown_waits_until_acknowledged(self):
+        self.register()
+        self.client.uncertain = True
+        self.run_once()
+        self.client.uncertain = False
+        self.engine.run(dict(self.cfg, _recover_pid=2), 'fake', 123)
+        self.assertEqual([2], self.client.ticket_calls)
+        self.assertFalse(self.client.text_calls)
+        self.assertEqual(2, self.work()['blocked_pid'])
+        self.engine.acknowledge(123, 2)
+        self.run_once()
+        self.assertEqual([2, 2], self.client.ticket_calls)
+        self.assertEqual('completed', self.engine.episode_record(123, 2)['status'])
+
+    def test_recovery_denied_does_not_charge(self):
+        self.register()
+        self.client.fail_text.add(2)
+        self.run_once()
+        self.client.eps[1]['access'] = 'locked'
+        self.run_once()
+        self.client.open_rental = Mock(side_effect=Error('denied'))
+        self.engine.run(dict(self.cfg, _recover_pid=2), 'fake', 123)
+        self.assertEqual([2], self.client.ticket_calls)
+        self.assertEqual([2], self.client.text_calls)
+        self.assertEqual(2, self.work()['blocked_pid'])
+        self.assertIn('denied', self.work()['message'])
+
+    def test_restored_missing_file_recovers_locally(self):
+        self.register(2, 2)
+        self.run_once()
+        path = Path(self.engine.episode_record(123, 2)['path'])
+        original = path.read_bytes()
+        path.unlink()
+        self.client.eps[1]['access'] = 'locked'
+        self.run_once()
+        self.assertIn('기존 TXT', self.work()['message'])
+        path.write_bytes(original)
+        self.run_once()
+        self.assertEqual('completed', self.engine.episode_record(123, 2)['status'])
+        self.assertEqual([2], self.client.text_calls)
+
+    def test_migrate_previous_attention(self):
+        self.register()
+        self.engine.record(123, self.client.eps[1], 'ticket_uncertain')
+        with self.engine.connect() as db:
+            db.execute("UPDATE works SET status='attention',message='회차 확인 필요: 회차 2'")
+            db.execute("ALTER TABLE works DROP COLUMN blocked_pid")
+        self.engine = Engine(self.root / 'db.sqlite')
+        self.assertEqual(2, self.work()['blocked_pid'])
+
     def test_no_duplicate_after_restart(self):
         self.register(2, 2)
         self.run_once()

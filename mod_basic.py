@@ -9,7 +9,7 @@ from flask import jsonify, render_template, session, send_file
 from framework import F, Job
 from plugin import PluginModuleBase
 
-from .client import Error, Client, parse_cookies, series_id
+from .client import Error, AuthError, Client, parse_cookies, series_id
 from .core import DEFAULTS, Engine, config
 from .storage import atomic_bytes
 from .mobile import Mobile
@@ -120,7 +120,14 @@ class ModuleBasic(PluginModuleBase):
                 with self.engine.connect() as db:
                     row = db.execute('SELECT sid FROM catalog ORDER BY rowid DESC LIMIT 1').fetchone()
                 if not row:
-                    return jsonify(ret='success', msg='첫 작품을 조회하면 접속할 때 로그인을 확인합니다.')
+                    # 처음 등록하기 전에도 공식 사이트 방문으로 Set-Cookie를 확인한다.
+                    with self.engine.operation():
+                        cli = self.make_client(self.read_cookie())
+                        try:
+                            cli.visit_home()
+                        finally:
+                            cli.close()
+                    return jsonify(ret='success', msg='카카오페이지 접속 완료 · 작품 등록 후 로그인 검증 가능')
                 if self.engine.active:
                     return jsonify(ret='success', msg='작업 중 · 응답에서 갱신된 쿠키를 저장합니다.')
                 with self.engine.operation():
@@ -128,6 +135,7 @@ class ModuleBasic(PluginModuleBase):
                     cli = self.make_client(previous)
                     try:
                         cli.timeout = (3, 6)
+                        cli.visit_home()
                         cli.tickets(row['sid'])
                     finally:
                         cli.close()
@@ -154,8 +162,12 @@ class ModuleBasic(PluginModuleBase):
             if command == 'mobile_ocr':
                 self.mobile.start(config(self.raw_config()), ocr_only=(int(arg1), int(arg2)))
                 return jsonify(ret='success', msg='저장된 화면을 한글로 판독합니다. 카카오에 접속하지 않습니다.')
-            if command == 'mobile_file':
-                path, name = self.mobile.artifact(config(self.raw_config()), int(arg1), int(arg2), arg3)
+            if command in ('mobile_file','mobile_combine'):
+                cfg = config(self.raw_config())
+                if command == 'mobile_combine':
+                    path, name = self.mobile.combine(cfg,json.loads(arg1 or '{}'))
+                else:
+                    path, name = self.mobile.artifact(cfg, int(arg1), int(arg2), arg3)
                 response = send_file(path, mimetype='application/octet-stream', as_attachment=True,
                                      download_name=name, conditional=False, etag=False)
                 response.headers['Cache-Control'] = 'private, no-store'
@@ -278,6 +290,9 @@ class ModuleBasic(PluginModuleBase):
                 return jsonify(ret='success', msg='설정과 스케줄을 저장했습니다.', cookie_saved=self.cookie_path.is_file())
             raise Error('지원하지 않는 명령입니다.')
         except Error as exc:
+            if isinstance(exc, AuthError) and command in ('visit','verify','mobile_catalog'):
+                from .alerts import notify
+                notify(self.engine,0,'login','로그인 또는 접근권을 확인하세요.')
             return jsonify(ret='error', msg=str(exc))
         except (TypeError, KeyError, ValueError):
             return jsonify(ret='error', msg='입력 형식이 올바르지 않습니다.')

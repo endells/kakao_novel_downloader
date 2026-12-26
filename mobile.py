@@ -1,6 +1,6 @@
 """휴대폰용 PNG / CBZ / OCR. 기존 TXT·대여 이력과 독립적으로 동작한다."""
+import io
 import json
-import os
 import shutil
 import socket
 import struct
@@ -9,8 +9,10 @@ import threading
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import datetime, timedelta
 
-from .client import Error, AuthError, series_id
+from .client import Error, AuthError, KST, series_id
+from .alerts import notify, destinations
 from .storage import atomic_bytes, digest, safe_name
 
 FAILURES = {
@@ -75,6 +77,8 @@ class Mobile:
         self.e = engine
         self.directory = engine.db_path.parent / 'kakao_mobile'
         self.directory.mkdir(mode=0o700, exist_ok=True)
+        if self.directory.is_symlink():
+            raise Error('도우미 연결 폴더는 심볼릭 링크를 사용할 수 없습니다.')
         self.sock = self.directory / 'reader.sock'
         with engine.connect() as db:
             db.executescript("""
@@ -133,6 +137,39 @@ class Mobile:
                                     {'cbz':'.cbz','ocr':'.ocr.txt','txt':'.txt'}[kind])
         return path, name
 
+    def combine(self, cfg, raw):
+        """사용자가 선택한 동일 작품의 회차를 순서대로 검증해 UTF-8로 합친다."""
+        sid = series_id(raw['sid'])
+        ids = raw['items']
+        if not isinstance(ids,list) or not 1 <= len(ids) <= 500:
+            raise Error('한 번에 1~500개 회차를 선택하세요.')
+        indexed = {}
+        for item in ids:
+            pid, kind = int(item['pid']), item['kind']
+            if pid in indexed or kind not in ('ocr','txt'):
+                raise Error('중복 회차 또는 지원하지 않는 형식입니다.')
+            row = self.record(sid,pid) if kind == 'ocr' else self.e.episode_record(sid,pid)
+            if not row:
+                raise Error('회차 이력이 변경되었습니다. 목록을 갱신하세요.')
+            indexed[pid] = (row,kind)
+        with self.e.connect() as db:
+            data = db.execute('SELECT data FROM catalog WHERE sid=?',(sid,)).fetchone()
+        book = json.loads(data[0]) if data else {}
+        numbers = {ep['pid']:ep['number'] for ep in book.get('episodes',[])}
+        rows = sorted(indexed.values(),key=lambda x:(numbers.get(x[0]['pid'],x[0]['number']),x[0]['pid']))
+        out = io.BytesIO()
+        out.write(b'\xef\xbb\xbf')
+        for row, kind in rows:
+            src,_ = self.artifact(cfg, sid, row['pid'], kind)
+            if out.tell()+src.stat().st_size > 24*1024*1024:
+                raise Error('합본이 24MB를 넘습니다. 회차를 나누어 받으세요.')
+            out.write((row['title']+'\n\n').encode('utf-8'))
+            out.write(src.read_text(encoding='utf-8-sig').strip().encode('utf-8'))
+            out.write(b'\n\n\n')
+        out.seek(0)
+        title = short(book.get('title') or sid)
+        return out, '%s_%d개_회차.txt' % (title,len(rows))
+
     def plans(self, raw):
         if raw.get('allow') is not True:
             raise Error('이미지로 저장할 수 있는 회차인지 확인해 주세요.')
@@ -180,7 +217,9 @@ class Mobile:
         tmp = Path(tempfile.mkdtemp(prefix='.part-', dir=str(base)))
         count, last, total, size = 0, 0, None, 0
         try:
-            req = dict(op='capture', sid=sid, pid=pid, cookies=json.loads(cli.cookie_snapshot()))
+            cookies = [c for c in json.loads(cli.cookie_snapshot()) if c.get('domain','').lstrip('.')
+                       in ('kakao.com', 'page.kakao.com', 'bff-page.kakao.com')]
+            req = dict(op='capture', sid=sid, pid=pid, cookies=cookies)
             archive = tmp / 'pages.cbz'
             with exchange(self.sock, req) as read, zipfile.ZipFile(archive, 'x', zipfile.ZIP_STORED) as z:
                 while True:
@@ -265,8 +304,24 @@ class Mobile:
     def run(self, cli, cfg, plan):
         sid = plan['sid']
         self.progress('회차별 열람권 확인 중', sid=sid)
+        old = self.e.cached(sid)
         catalog = self.e._catalog(cli, sid)
         selected = self.selection(catalog, plan['first'], plan['last'])
+        alerts = any(destinations())
+        if alerts:
+            prior = {item['pid'] for item in old['episodes']}
+            new = [item for item in selected if item['pid'] not in prior]
+            if new:
+                notify(self.e,sid,'new%d' % new[-1]['pid'],'신규 회차 %d개' % len(new))
+            due = []
+            for item in selected:
+                if item.get('expires'):
+                    expiry = datetime.fromisoformat(item['expires'].replace('Z','+00:00'))
+                    expiry = expiry if expiry.tzinfo else expiry.replace(tzinfo=KST)
+                    if datetime.now(KST) < expiry <= datetime.now(KST)+timedelta(hours=12):
+                        due.append(item)
+            if due:
+                notify(self.e,sid,'due%d' % due[0]['pid'],'12시간 안에 대여 만료 예정 %d개' % len(due))
         count = 0
         for ep in selected:
             self.check()
@@ -279,6 +334,8 @@ class Mobile:
             self.progress('화면 준비 중', episode=ep['title'])
             if not existing:
                 if ep['access'] not in ('free', 'owned', 'rented'):
+                    if alerts and (cli.tickets(sid).get('waitfree') or {}).get('charged_complete') is True:
+                        notify(self.e,sid,'charged%d' % pid,'기다무 충전 완료 · 대상 회차를 확인하세요.')
                     return ep['title'] + ' · 열람권 확인 필요. 구매나 대여를 요청하지 않았습니다.'
                 self.capture(cli, cfg, catalog, ep)
                 self.e.event(sid, '[휴대폰] PNG·CBZ 저장 완료 · ' + ep['title'])
@@ -288,6 +345,8 @@ class Mobile:
             count += 1
             with self.e.lock:
                 self.e.state['completed'] += 1
+        if count and alerts:
+            notify(self.e,sid,'saved','휴대폰용 파일 저장 완료 %d개' % count)
         return '저장 완료' if count else '이미 저장한 범위입니다.'
 
     def start(self, cfg, read_cookie=None, plan=None, ocr_only=None):
@@ -308,6 +367,8 @@ class Mobile:
                     self.progress(msg, status='done')
                 self.e.event(sid, '[휴대폰] ' + self.e.state['message'])
             except Exception as exc:
+                if isinstance(exc,AuthError):
+                    notify(self.e,0,'login','로그인 또는 접근권을 확인하세요.')
                 msg = str(exc) if isinstance(exc, Error) else '처리 실패 · ' + type(exc).__name__
                 self.progress(msg, status='stopped' if self.e.stop_event.is_set() else 'error')
                 self.e.event(sid, '[휴대폰] ' + msg, 'warning')

@@ -324,6 +324,8 @@ class Engine:
                         result = mobile.run(cli, cfg, plan)
                         self.event(plan['sid'], '[휴대폰 예약] ' + result)
                     except AuthError:
+                        from .alerts import notify
+                        notify(self,0,'login','로그인 또는 접근권을 확인하세요.')
                         raise
                     except Exception as exc:
                         reason = str(exc) if isinstance(exc, Error) else type(exc).__name__

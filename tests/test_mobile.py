@@ -149,6 +149,17 @@ class StoreTests(unittest.TestCase):
         self.m.remove_plan(5)
         self.assertEqual([],self.m.shelf()['plans'])
 
+    def test_combined_text_sorted_no_duplicates(self):
+        self.m.run(self.cli,self.cfg,self.plan)
+        raw=dict(sid=5,items=[dict(pid=n,kind='ocr') for n in (2,1)])
+        out,filename=self.m.combine(self.cfg,raw)
+        body=out.read().decode('utf-8-sig')
+        self.assertLess(body.index('회차 1'),body.index('회차 2'))
+        self.assertTrue(filename.endswith('.txt'))
+        raw['items'][0]['pid']=1
+        with self.assertRaises(Error):
+            self.m.combine(self.cfg,raw)
+
     def test_inaccessible_worker_does_not_mark_complete(self):
         self.m.sock=self.root/'none'
         self.m.start(self.cfg,lambda: SECRET,self.plan)
@@ -189,13 +200,38 @@ class WebTests(unittest.TestCase):
         def check(cli,sid):
             self.assertEqual(123,sid)
             cli.session.cookies.set('_kau','new-value',domain='.kakao.com')
-        with patch.object(Client,'tickets',check),patch.object(Client,'rent_waitfree') as rent:
+        with patch.object(Client,'visit_home') as visit,patch.object(Client,'tickets',check),patch.object(Client,'rent_waitfree') as rent:
             result=self.call('visit').get_json()
             self.assertIn('갱신됨',result['msg'])
             self.assertIn('new-value',self.mod.read_cookie())
             self.assertNotIn('new-value',str(result))
             rent.assert_not_called()
+            visit.assert_called_once()
         self.assertNotIn('new-value',str(self.mod.engine.snapshot()))
+
+    def test_visit_rotates_page_cookie_before_ticket_probe(self):
+        self.mod.cookie_path.write_text(SECRET)
+        cli=self.mod.make_client(SECRET)
+        from unittest.mock import MagicMock
+        def rotate(*args,**kwargs):
+            cli.session.cookies.set('_kau','page-only',domain='.kakao.com')
+            r=MagicMock()
+            r.__enter__.return_value.status_code=200
+            return r
+        with patch.object(cli.session,'get',side_effect=rotate):
+            cli.visit_home()
+        self.assertIn('page-only',self.mod.read_cookie())
+        cli.close()
+
+    def test_optional_alerts_deduplicate_no_credentials_in_message(self):
+        from kakao_novel_downloader.alerts import notify
+        with patch.dict('os.environ',{'KND_TELEGRAM_TOKEN':'123:fake','KND_TELEGRAM_CHAT':'1234',
+                                      'KND_DISCORD_WEBHOOK':''}),patch('requests.post') as post:
+            post.return_value.status_code=200
+            for _ in range(2):
+                notify(self.mod.engine,12,'login','확인 필요')
+            post.assert_called_once()
+            self.assertNotIn('fake',str(post.call_args.kwargs))
 
     def test_browser_cookie_sync_and_expiry(self):
         self.mod.cookie_path.write_text(SECRET)

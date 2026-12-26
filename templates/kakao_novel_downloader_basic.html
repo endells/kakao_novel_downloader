@@ -29,7 +29,7 @@
   <div class="kn-card" id="analysis" hidden><h4 id="analysis-title"></h4><p id="analysis-info" class="kn-help"></p>
     <div class="kn-grid"><div><label for="start-episode">시작 회차</label><select id="start-episode"></select></div><div><label for="end-episode">종료 회차</label><select id="end-episode"></select></div></div>
     <p class="kn-help">목록 순번은 외전·특별편을 포함한 카카오 목록 순서입니다. 제목의 “100화”와 순번 100이 다를 수 있으니 회차 제목을 확인하세요. 시작 회차 자체를 포함합니다.</p>
-    <label><input type="checkbox" id="waitfree" checked> 이 작품의 기다무 대여권 사용</label><p class="kn-help">기다무 충전과 대상 회차 여부가 확인될 때만 사용합니다. 일반 대여권·소장권·캐시는 사용하지 않습니다.</p>
+    <label><input type="checkbox" id="waitfree"> 이 작품의 기다무 대여권 사용</label><p class="kn-help">기다무 충전과 대상 회차 여부가 확인될 때만 사용합니다. 일반 대여권·소장권·캐시는 사용하지 않습니다.</p>
     <button id="register" class="kn-btn primary">내 작품에 저장</button><button id="register-run" class="kn-btn">저장하고 지금 실행</button>
     <div class="kn-scroll"><table><thead><tr><th>목록 순번</th><th>회차 제목</th><th>접근 상태</th><th></th></tr></thead><tbody id="episodes"></tbody></table></div>
   </div>
@@ -131,11 +131,12 @@
 const endpoint={{ ('/' + package_name + '/ajax/basic/command')|tojson }};
 const token={{ csrf|tojson }}, page={{ page|tojson }};
 const $id=id=>document.getElementById(id);
-let analysis=null, polling=false;
+let analysis=null, polling=false,visit=null;
 const labels={unsupported:'저장 불가 · 자동 확인 보류',ready:'대기',running:'진행 중',waiting:'충전 대기',ineligible:'기다무 확인 필요',attention:'확인 필요',locked:'잠금 대기',limit:'실행 한도',caught_up:'최신 / 범위 완료',auth:'쿠키 만료',error:'오류',paused:'중지',completed:'저장 완료',ticket_pending:'이용권 확인 필요',ticket_uncertain:'대여 결과 확인 필요',rented:'대여됨 / 본문 재시도',failed:'실패',missing:'파일 / 대여 확인 필요',retry:'재시도 대기'};
 const access={free:'무료',owned:'소장',rented:'대여',locked:'잠금'};
 function notice(msg,error=false){const el=$id('kn-message');el.hidden=false;el.textContent=msg;el.classList.toggle('error',error);}
 async function call(command,arg1='',arg2=''){
+  if(visit&&['mobile_run','mobile_plan','mobile_ocr','mobile_catalog','analyze','verify','save','run'].includes(command))await visit;
   const body=new URLSearchParams({command,arg1:String(arg1),arg2:String(arg2),csrf_token:token});
   const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body,credentials:'same-origin'});
   if(!response.ok)throw new Error('FF 응답 오류 '+response.status+' · 페이지를 새로고침하세요.');
@@ -146,7 +147,7 @@ function button(label,fn,primary=false){const el=node('button',label,'kn-btn'+(p
 async function task(el,fn){el.disabled=true;try{await fn();}catch(e){notice(e.message,true);}finally{el.disabled=false;}}
 function bind(id,fn){const el=$id(id);if(el)el.addEventListener('click',()=>task(el,fn));}
 {% if cookie_saved %}
-call('visit').then(r=>$id('visit-state').textContent=r.msg).catch(e=>$id('visit-state').textContent='로그인 확인 · '+e.message);
+visit=call('visit').then(r=>$id('visit-state').textContent=r.msg).catch(e=>$id('visit-state').textContent='로그인 확인 · '+e.message);
 {% else %}
 $id('visit-state').textContent='로그인 쿠키 미설정 · 이미 저장한 파일은 받을 수 있습니다.';
 {% endif %}

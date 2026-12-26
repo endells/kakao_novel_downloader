@@ -239,6 +239,22 @@ class Client:
             time.sleep(delay)
         self.last_request = time.monotonic()
 
+    def visit_home(self):
+        # 페이지 도메인에서 발급하는 쿠키도 반영한다. 본문 및 리다이렉트는 읽지 않는다.
+        self._pace()
+        try:
+            with self.session.get(PAGE+'/',headers={'Accept':'text/html'},allow_redirects=False,
+                                  stream=True,timeout=(3,5)) as response:
+                self.persist_cookies()
+                if response.status_code in (401,403):
+                    raise AuthError('카카오페이지 로그인 또는 접근 권한을 확인하세요.')
+                if response.status_code >= 400:
+                    raise Error('카카오페이지 접속 오류 (%d)' % response.status_code)
+        except requests.RequestException:
+            raise Error('인터넷 연결을 확인하세요. 저장된 파일은 계속 이용할 수 있습니다.') from None
+        if not any(c.name == '_kau' and not c.is_expired() for c in self.session.cookies):
+            raise AuthError('쿠키가 만료되었습니다. 카카오페이지에 다시 로그인하세요.')
+
     def api(self, path, params=None, data=None):
         self._pace()
         try:

@@ -4,10 +4,37 @@ if(page==='mobile'){
   const url=new URLSearchParams(location.search);
   $id('mb-url').value=url.get('sid')||'';
   document.querySelector('.kn-nav .active')?.scrollIntoView({block:'nearest',inline:'center'});
-  function download(row,kind){
+  const selected=new Map();
+  function selectedState(){
+    $id('mb-combine').disabled=!selected.size;
+    $id('mb-combine').textContent='선택한 '+selected.size+'개 TXT 합본 받기';
+    $id('mb-clear').hidden=!selected.size;
+  }
+  function choose(row,field){
+    if(field.checked){
+      const other=selected.values().next().value;
+      if(other&&other.sid!==row.sid){
+        field.checked=false;notice('같은 작품의 회차만 선택하세요.',true);return;
+      }
+      if(selected.size>=500){field.checked=false;notice('한 번에 500개까지 선택하세요.',true);return;}
+      selected.set(row.pid,{sid:row.sid,pid:row.pid,kind:row.screens?'ocr':'txt'});
+    }else selected.delete(row.pid);
+    selectedState();
+    for(const check of document.querySelectorAll('[data-episode]')){
+      const picked=selected.get(Number(check.dataset.episode));
+      check.checked=!!picked&&picked.sid===Number(check.dataset.book)&&picked.kind===check.dataset.kind;
+    }
+  }
+  bind('mb-clear',async()=>{selected.clear();selectedState();draw();});
+  bind('mb-combine',async()=>{
+    const items=Array.from(selected.values());
+    if(items.length)submit({command:'mobile_combine',arg1:JSON.stringify({sid:items[0].sid,items})});
+  });
+  function download(row,kind){submit({command:'mobile_file',arg1:row.sid,arg2:row.pid,arg3:kind});}
+  function submit(data){
     const form=node('form');
     form.method='POST';form.action=endpoint;
-    for(const [name,value] of Object.entries({command:'mobile_file',arg1:row.sid,arg2:row.pid,arg3:kind,csrf_token:token})){
+    for(const [name,value] of Object.entries({...data,csrf_token:token})){
       const input=node('input');input.type='hidden';input.name=name;input.value=value;form.append(input);
     }
     document.body.append(form);form.submit();form.remove();
@@ -21,6 +48,14 @@ if(page==='mobile'){
       const line=node('div',undefined,'mb-row'),desc=node('div'),actions=node('div',undefined,'kn-actions');
       desc.append(node('small',(r.series||r.sid)+' · 목록 '+r.number),node('strong',r.title),
         node('small',time(r.saved)+(r.screens?' · '+r.screens+'장':' · 원본 TXT')));
+      if(!r.screens||r.ocr_saved){
+        const input=node('input');input.type='checkbox';
+        const kind=r.screens?'ocr':'txt',picked=selected.get(r.pid);
+        input.dataset.episode=r.pid;input.dataset.book=r.sid;input.dataset.kind=kind;
+        input.checked=!!picked&&picked.kind===kind&&picked.sid===r.sid;
+        input.onchange=()=>choose(r,input);
+        const label=node('label');label.style.margin='0';label.append(input,' 합본');actions.append(label);
+      }
       if(r.ocr_note)desc.append(node('small',r.ocr_note));
       if(r.screens){
         if(r.ocr_saved)actions.append(button('TXT 받기',()=>download(r,'ocr'),true));

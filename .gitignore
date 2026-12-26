@@ -6,3 +6,9 @@ __pycache__/
 *cookie*.json
 downloads/
 .venv/
+.env
+*.env
+*.sock
+*.cbz
+*.ocr.txt
+mobile/

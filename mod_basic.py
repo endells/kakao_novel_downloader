@@ -147,18 +147,22 @@ class ModuleBasic(PluginModuleBase):
                 self.mobile.ping()
                 return jsonify(ret='success', msg='도우미에 연결되었습니다.')
             if command == 'mobile_catalog':
-                data = self.engine.analyze(arg1, self.read_cookie())
-                return jsonify(ret='success', data={k:data[k] for k in ('title','sid','episodes','waitfree_charged')})
+                return jsonify(ret='success', data=self.mobile.lookup(arg1,self.read_cookie))
+            if command == 'work_images':
+                return jsonify(ret='success', **self.mobile.details(series_id(arg1), self.read_cookie if arg2=='refresh' else None))
+            if command == 'work_ocr':
+                self.mobile.start(config(self.raw_config()), pending_sid=series_id(arg1))
+                return jsonify(ret='success',msg='저장된 회차 중 미변환 이미지만 OCR로 처리합니다.')
             if command in ('mobile_run', 'mobile_plan'):
                 plan = self.mobile.plans(json.loads(arg1 or '{}'))
                 if command == 'mobile_plan':
                     self.mobile.save_plan(plan)
-                    return jsonify(ret='success', msg='예약 범위를 저장했습니다. 설정에서 자동 확인을 켜면 실행됩니다.')
+                    return jsonify(ret='success', msg='이미지 저장 설정을 적용했습니다. 자동 확인은 작품과 전체 스케줄이 모두 켜져 있을 때 실행됩니다.')
                 self.mobile.start(config(self.raw_config()), self.read_cookie, plan)
                 return jsonify(ret='success', msg='회차별 열람권 확인과 화면 저장을 시작합니다.')
             if command == 'mobile_cancel':
                 self.mobile.remove_plan(int(arg1))
-                return jsonify(ret='success', msg='휴대폰 저장 예약을 해제했습니다.')
+                return jsonify(ret='success', msg='이미지 예약을 해제했습니다. 기존 TXT 설정이 적용됩니다.')
             if command == 'mobile_ocr':
                 self.mobile.start(config(self.raw_config()), ocr_only=(int(arg1), int(arg2)))
                 return jsonify(ret='success', msg='저장된 화면을 한글로 판독합니다. 카카오에 접속하지 않습니다.')
@@ -210,7 +214,9 @@ class ModuleBasic(PluginModuleBase):
                     enabled=config(self.raw_config())['basic_auto_start'],
                     interval=config(self.raw_config())['basic_interval'], active=self.engine.active)
             if command == 'status':
-                return jsonify(ret='success', **self.engine.snapshot(),
+                snapshot = self.engine.snapshot()
+                self.mobile.annotate(snapshot['works'])
+                return jsonify(ret='success', **snapshot,
                                scheduled=F.scheduler.is_include(self.get_scheduler_name()))
             if command == 'history':
                 return jsonify(ret='success', rows=self.engine.history(int(arg1) if arg1 else None))
@@ -245,7 +251,9 @@ class ModuleBasic(PluginModuleBase):
                 self.engine.start(cfg, self.read_cookie(), sid, source='회차 복구')
                 return jsonify(ret='success', msg='새 이용권 없이 중단된 회차만 다시 확인합니다.')
             if command == 'run':
-                self.engine.start(config(self.raw_config()), self.read_cookie(), int(arg1) if arg1 else None)
+                cfg = config(self.raw_config())
+                cfg['_work_images'] = self.mobile
+                self.engine.start(cfg, self.read_cookie(), int(arg1) if arg1 else None)
                 return jsonify(ret='success', msg='다운로드를 시작했습니다.')
             if command == 'stop':
                 self.engine.stop()

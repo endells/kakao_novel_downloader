@@ -139,7 +139,7 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(Error):
             self.m.artifact(self.cfg,5,1,'cbz')
 
-    def test_schedule_never_spends_waitfree_for_mobile(self):
+    def test_schedule_does_not_inherit_txt_waitfree(self):
         self.e.register(5,1,4,True)
         self.m.save_plan(self.plan)
         self.e.run(dict(self.cfg,_mobile_schedule=self.m),SECRET)
@@ -148,6 +148,96 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(2,len(self.m.shelf()['images']))
         self.m.remove_plan(5)
         self.assertEqual([],self.m.shelf()['plans'])
+
+    def test_existing_plan_migration_needs_explicit_opt_in(self):
+        with self.e.connect() as db:
+            db.executescript("""DROP TABLE mobile_plans;
+                CREATE TABLE mobile_plans(sid INTEGER PRIMARY KEY,first INTEGER,last INTEGER,ocr INTEGER);
+                INSERT INTO mobile_plans VALUES(5,1,4,1);""")
+        self.m = Mobile(self.e)
+        self.assertEqual([dict(self.plan,last=4,waitfree=0)],self.m.shelf()['plans'])
+        for val in (False,None,'true',1):
+            self.assertEqual(0, self.m.plans(dict(self.req,waitfree=val))['waitfree'])
+        self.m.save_plan(self.m.plans(dict(self.req,waitfree=True)))
+        self.assertEqual(1,Mobile(self.e).shelf()['plans'][0]['waitfree'])
+
+    def test_scheduled_images_use_one_waitfree_then_resume(self):
+        self.e.register(5,1,4,False)
+        self.m.save_plan(self.m.plans(dict(self.req,last=4,waitfree=True)))
+        cfg = dict(self.cfg,_mobile_schedule=self.m)
+        self.e.run(cfg,SECRET)
+        self.assertEqual([3],self.cli.ticket_calls)
+        self.assertEqual([3],self.cli.open_calls)
+        self.assertEqual(3,len(self.m.shelf()['images']))
+        self.assertEqual('rented',self.e.episode_record(5,3)['status'])
+        self.assertNotIn('private-ticket',str(self.m.shelf())+str(self.e.snapshot()))
+        self.e.run(cfg,SECRET)
+        self.assertEqual([3],self.cli.ticket_calls)
+        self.cli.charged = True
+        self.e.run(dict(self.cfg,_work_images=self.m),SECRET,5)
+        self.assertEqual([3,4],self.cli.ticket_calls)
+        self.assertEqual([],self.cli.text_calls)
+        self.assertEqual(4,len([r for r in self.m.shelf()['images'] if r['ocr_saved']]))
+
+    def test_no_spending_without_charge_eligible_type_helper_and_folder(self):
+        plan = dict(self.plan,first=3,waitfree=1)
+        self.cli.charged=False
+        self.assertIn('충전 대기',self.m.run(self.cli,self.cfg,plan))
+        self.cli.charged=True
+        self.cli.rental_type='RT01'
+        self.assertIn('가능 여부',self.m.run(self.cli,self.cfg,plan))
+        self.cli.rental_type='RT05'
+        with patch.object(self.m,'ping',side_effect=Error('연결 실패')):
+            with self.assertRaisesRegex(Error,'연결 실패'):
+                self.m.run(self.cli,self.cfg,plan)
+        with patch('kakao_novel_downloader.mobile.tempfile.TemporaryFile',side_effect=OSError()):
+            with self.assertRaisesRegex(Error,'폴더'):
+                self.m.run(self.cli,self.cfg,plan)
+        self.assertEqual([],self.cli.ticket_calls)
+        self.assertIsNone(self.e.episode_record(5,3))
+
+    def test_image_rent_uncertain_blocks_txt_and_image_on_restart(self):
+        self.e.register(5,3,3,True)
+        plan = dict(self.plan,first=3,waitfree=1)
+        self.cli.uncertain=True
+        with self.assertRaisesRegex(Error,'불확실'):
+            self.m.run(self.cli,self.cfg,plan)
+        self.assertEqual('ticket_uncertain',self.e.episode_record(5,3)['status'])
+        self.cli.uncertain=False
+        self.assertIn('이력',Mobile(self.e).run(self.cli,self.cfg,plan))
+        self.e.run(self.cfg,SECRET,5)
+        self.assertEqual([3],self.cli.ticket_calls)
+        self.assertIsNone(self.m.record(5,3))
+
+    def test_image_retry_after_failed_capture_uses_existing_rental(self):
+        plan = dict(self.plan,first=3,waitfree=1)
+        with patch.object(self.m,'capture',side_effect=Error('캡처 실패')):
+            with self.assertRaisesRegex(Error,'캡처 실패'):
+                self.m.run(self.cli,self.cfg,plan)
+        self.assertIsNone(self.m.record(5,3))
+        self.cli.charged=True
+        self.cli.eps[2]['access']='locked'
+        self.assertIn('이력',self.m.run(self.cli,self.cfg,plan))
+        self.cli.eps[2]['access']='rented'
+        self.m.run(self.cli,self.cfg,plan)
+        self.assertTrue(self.m.record(5,3)['ocr_saved'])
+        self.assertEqual([3],self.cli.ticket_calls)
+
+    def test_image_uses_active_rental_even_if_list_says_locked(self):
+        plan = dict(self.plan,first=3,waitfree=1)
+        with patch.object(self.cli,'ready',return_value={'single':{'is_done':True}}):
+            self.m.run(self.cli,self.cfg,plan)
+        self.assertTrue(self.m.record(5,3)['ocr_saved'])
+        self.assertFalse(self.cli.ticket_calls)
+
+    def test_image_preserves_prior_txt_records(self):
+        plan = dict(self.plan,first=3,waitfree=1)
+        for status in ('completed','unsupported','ticket_pending','rented','missing'):
+            self.e.record(5,self.cli.eps[2],status)
+            before=self.e.episode_record(5,3)
+            self.assertIn('이력',self.m.run(self.cli,self.cfg,plan))
+            self.assertEqual(before,self.e.episode_record(5,3))
+        self.assertFalse(self.cli.ticket_calls)
 
     def test_combined_text_sorted_no_duplicates(self):
         self.m.run(self.cli,self.cfg,self.plan)
@@ -159,6 +249,95 @@ class StoreTests(unittest.TestCase):
         raw['items'][0]['pid']=1
         with self.assertRaises(Error):
             self.m.combine(self.cfg,raw)
+
+    def test_number_lookup_uses_saved_product_id_not_series_id(self):
+        from unittest.mock import Mock
+        sid, pid = 88003101, 88003202
+        self.cli.eps[1]['pid'] = pid
+        self.e.analyze(sid, SECRET)
+        self.cli.catalog = Mock(wraps=self.cli.catalog)
+        book = self.m.lookup(str(pid), lambda: SECRET)
+        self.cli.catalog.assert_called_once_with(sid)
+        self.assertEqual((sid,pid),(book['sid'],book['selected_pid']))
+        self.assertEqual((sid,pid),self.m.target(f'https://page.kakao.com/content/{sid}/viewer/{pid}/?a=b'))
+        self.assertEqual((sid,None),self.m.target(str(sid)))
+        self.assertNotIn('meta',book)
+        self.assertEqual([],self.cli.ticket_calls)
+        self.assertEqual([],self.server.requests)
+
+    def test_unknown_id_error_and_ticket_lookup(self):
+        from kakao_novel_downloader.client import ApiError, AuthError
+        failure = ApiError('/api/gateway/api/v2/content/product/list',-205)
+        with patch.object(self.cli,'catalog',side_effect=failure):
+            with self.assertRaisesRegex(Error,'전체 주소'):
+                self.m.lookup('87654',lambda:SECRET)
+        with patch.object(self.cli,'tickets',side_effect=ApiError('/api/gateway/api/v1/ticket/my',-205)):
+            self.assertIsNone(self.m.lookup('5',lambda:SECRET)['waitfree_charged'])
+        with patch.object(self.cli,'tickets',side_effect=AuthError('로그인 만료')):
+            with self.assertRaises(AuthError):
+                self.m.lookup('5',lambda:SECRET)
+        with self.assertRaisesRegex(Error,'회차가 없습니다'):
+            self.m.lookup('https://page.kakao.com/content/5/viewer/1222/',lambda:SECRET)
+
+    def test_ambiguous_number_never_selects_first(self):
+        self.e.analyze(8,SECRET)
+        with self.assertRaisesRegex(Error,'전체 주소'):
+            self.m.target('2')
+        self.assertEqual((8,2),self.m.target('https://page.kakao.com/content/8/viewer/2'))
+        self.assertEqual([],self.cli.ticket_calls)
+
+    def test_manual_respects_image_plan_even_at_blocked_episode(self):
+        self.e.register(5,1,4,True)
+        self.e.set_work(5,'unsupported','TXT 보류',2)
+        self.m.save_plan(dict(self.plan,first=2,last=2))
+        self.e.run(dict(self.cfg,_work_images=self.m),SECRET,5)
+        work=self.e.snapshot()['works']
+        self.m.annotate(work)
+        self.assertEqual(1,work[0]['image_count'])
+        self.assertEqual(1,work[0]['ocr_count'])
+        self.assertEqual('unsupported',work[0]['status'])
+        self.assertEqual(2,work[0]['blocked_pid'])
+        self.assertEqual(2,self.m.details(5)['images'][0]['pid'])
+        self.assertEqual([],self.cli.text_calls)
+        self.assertEqual([],self.cli.ticket_calls)
+        self.assertIn('완료',work[0]['image_result']['message'])
+
+    def test_automatic_pause_manual_and_remove(self):
+        self.e.register(5,1,4,True)
+        self.m.save_plan(dict(self.plan,first=1,last=1))
+        self.e.toggle(5,False)
+        self.e.run(dict(self.cfg,_mobile_schedule=self.m),SECRET)
+        self.e.run(dict(self.cfg,_work_images=self.m),SECRET)
+        self.assertEqual([],self.server.requests)
+        self.e.run(dict(self.cfg,_work_images=self.m),SECRET,5)
+        self.assertEqual(1,len(self.m.shelf()['images']))
+        self.e.remove(5)
+        self.assertFalse(self.m.shelf()['plans'])
+        self.assertEqual(1,len(self.m.shelf()['images']))
+
+    def test_ocr_pending_without_login_skips_done(self):
+        self.m.run(self.cli,self.cfg,dict(self.plan,ocr=0))
+        self.m.ocr(self.cfg,5,1)
+        self.server.requests.clear()
+        self.e.client_factory=lambda *a,**kw:self.fail('offline OCR triggered network')
+        self.m.start(self.cfg,pending_sid=5)
+        self.e.thread.join(5)
+        self.assertEqual('done',self.e.state['status'])
+        self.assertEqual(1,self.e.state['completed'])
+        self.assertEqual(['ping','ocr','ocr'],[r['op'] for r in self.server.requests])
+        self.assertTrue(self.m.record(5,2)['ocr_saved'])
+
+    def test_manual_failure_never_switches_to_text_or_waitfree(self):
+        self.e.register(5,1,4,True)
+        self.m.save_plan(self.plan)
+        self.m.sock=self.root/'none'
+        with self.assertRaises(Error):
+            self.e.run(dict(self.cfg,_work_images=self.m),SECRET,5)
+        self.assertEqual([],self.cli.text_calls)
+        self.assertEqual([],self.cli.ticket_calls)
+        work=self.e.snapshot()['works']
+        self.m.annotate(work)
+        self.assertEqual('warning',work[0]['image_result']['level'])
 
     def test_inaccessible_worker_does_not_mark_complete(self):
         self.m.sock=self.root/'none'

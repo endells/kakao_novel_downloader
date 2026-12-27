@@ -194,6 +194,8 @@ class Engine:
     def remove(self, sid):
         with self.operation(), self.connect() as db:
             db.execute('DELETE FROM works WHERE sid=?', (int(sid),))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_plans'").fetchone():
+                db.execute('DELETE FROM mobile_plans WHERE sid=?',(int(sid),))
         # 파일·다운로드 이력은 유지. 다시 등록해도 중복 수신하지 않음.
 
     def episode_record(self, sid, pid):
@@ -212,6 +214,27 @@ class Engine:
                 (sid, ep['pid'], ep['number'], ep['title'], status, message, now()))
             for key, value in fields.items():
                 db.execute('UPDATE episodes SET ' + key + '=? WHERE sid=? AND pid=?', (value, sid, ep['pid']))
+
+    def use_waitfree(self, cli, sid, ep, ready):
+        """이미지와 TXT가 같은 발급 이력을 사용한다. 호출 전에 작품 설정과 실행 한도를 확인한다."""
+        if (ready.get('available') or {}).get('ticket_rental_type') != 'RT05':
+            return 'ineligible', '이 회차의 기다무 사용 가능 여부가 확인되지 않습니다.', None
+        if (cli.tickets(sid).get('waitfree') or {}).get('charged_complete') is not True:
+            return 'waiting', '기다무 충전 대기 — 다음 점검에서 다시 확인합니다.', None
+        if self.stop_event.is_set():
+            return 'paused', '중지 요청을 받았습니다.', None
+        self.record(sid, ep, 'ticket_pending', '기다무 사용 요청 기록')
+        try:
+            used = cli.rent_waitfree(ep['pid'])
+            uid = used.get('ticket_uid') if isinstance(used,dict) else None
+            if not uid:
+                raise TicketUncertain('기다무 응답에 대여 확인값이 없습니다. 대여 내역을 확인하세요.')
+        except TicketUncertain as exc:
+            self.record(sid, ep, 'ticket_uncertain', str(exc))
+            return 'attention', str(exc), None
+        self.record(sid, ep, 'rented', ticket_uid=str(uid))
+        self.event(sid, '기다무 사용: ' + ep['title'])
+        return 'rented', '', str(uid)
 
     def acknowledge(self, sid, pid):
         with self.operation(), self.connect() as db:
@@ -310,26 +333,37 @@ class Engine:
             with self.connect() as db:
                 works = [dict(r) for r in db.execute('SELECT * FROM works WHERE '
                     "(? IS NULL AND enabled=1 AND status!='unsupported') OR sid=? ORDER BY sid", (only_sid, only_sid))]
-            mobile = cfg.get('_mobile_schedule')
+            mobile = cfg.get('_mobile_schedule') or cfg.get('_work_images')
             if mobile is not None:
+                scheduled = '_mobile_schedule' in cfg
                 with self.connect() as db:
-                    plans = [dict(r) for r in db.execute('SELECT * FROM mobile_plans ORDER BY sid')]
-                # 같은 작품에서 기존 기다무 자동 차감과 동시에 실행하지 않는다.
-                works = [w for w in works if w['sid'] not in {p['sid'] for p in plans}]
+                    # 수동 실행은 등록 작품, 예약은 구버전의 별도 이미지 예약까지 포함한다.
+                    plans = [dict(r) for r in db.execute("""
+                        SELECT p.* FROM mobile_plans p LEFT JOIN works w ON w.sid=p.sid
+                        WHERE (?1 IS NOT NULL AND w.sid=?1) OR
+                              (?1 IS NULL AND (w.enabled=1 OR (?2 AND w.sid IS NULL)))
+                        ORDER BY p.sid""",(only_sid,scheduled))]
+                planned = {p['sid'] for p in plans}
+                works = [w for w in works if w['sid'] not in planned]
                 for plan in plans:
                     if self.stop_event.is_set():
                         break
+                    sid = plan['sid']
                     try:
+                        mobile.progress('이미지 저장 준비 중',sid=sid,episode='')
                         mobile.ping()
-                        result = mobile.run(cli, cfg, plan)
-                        self.event(plan['sid'], '[휴대폰 예약] ' + result)
-                    except AuthError:
+                        result = mobile.run(cli,cfg,plan)
+                        mobile.outcome(sid,result)
+                    except AuthError as exc:
                         from .alerts import notify
+                        mobile.outcome(sid,str(exc),'warning')
                         notify(self,0,'login','로그인 또는 접근권을 확인하세요.')
                         raise
                     except Exception as exc:
-                        reason = str(exc) if isinstance(exc, Error) else type(exc).__name__
-                        self.event(plan['sid'], '[휴대폰 예약] ' + reason, 'warning')
+                        reason = str(exc) if isinstance(exc,Error) else type(exc).__name__
+                        mobile.outcome(sid,reason,'warning')
+                        if only_sid is not None:
+                            raise
             for work in works:
                 if self.stop_event.is_set():
                     break
@@ -436,30 +470,12 @@ class Engine:
                     if tickets_used >= 1:
                         self.set_work(sid, 'waiting', '이번 실행 기다무 1장 사용 완료 — 충전 후 이어받습니다.')
                         break
-                    ticket = cli.tickets(sid)
-                    charged = (ticket.get('waitfree') or {}).get('charged_complete')
-                    if charged is not True:
-                        self.set_work(sid, 'waiting', '기다무 충전 대기 — 다음 점검에서 다시 확인합니다.')
-                        break
-                    rental_type = (ready.get('available') or {}).get('ticket_rental_type')
-                    if rental_type != 'RT05':
-                        self.set_work(sid, 'ineligible', '이 회차의 기다무 사용 가능 여부가 확인되지 않습니다: ' + ep['title'])
-                        break
-                    self.record(sid, ep, 'ticket_pending', '기다무 사용 요청 기록')
-                    try:
-                        used = cli.rent_waitfree(ep['pid'])
-                    except TicketUncertain as exc:
-                        self.record(sid, ep, 'ticket_uncertain', str(exc))
-                        self.set_work(sid, 'attention', ep['title'] + ' — ' + str(exc), ep['pid'])
+                    status, reason, uid = self.use_waitfree(cli, sid, ep, ready)
+                    if not uid:
+                        self.set_work(sid, status, ep['title'] + ' — ' + reason,
+                                      ep['pid'] if status == 'attention' else None)
                         break
                     tickets_used += 1
-                    uid = used.get('ticket_uid')
-                    if not uid:
-                        self.record(sid, ep, 'ticket_uncertain', '기다무 응답에 대여 확인값이 없습니다.')
-                        self.set_work(sid, 'attention', ep['title'] + ' — 대여 내역 확인 필요', ep['pid'])
-                        break
-                    self.record(sid, ep, 'rented', ticket_uid=str(uid))
-                    self.event(sid, '기다무 사용: ' + ep['title'])
             # 완료/대여 기록의 파일이 없더라도 접근권이 있으면 이용권 없이 복구 가능.
             row = self.episode_record(sid, ep['pid'])
             try:

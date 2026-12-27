@@ -78,7 +78,7 @@ if(page==='mobile'){
     const box=$id('mb-plans');box.replaceChildren();
     for(const p of planned){
       const line=node('div',undefined,'mb-row');
-      line.append(node('div','예약 · 작품 '+p.sid+' · 회차 ID '+p.first+' ~ '+(p.last||'최신화')+(p.ocr?' · OCR':'')),
+      line.append(node('div','예약 · 작품 '+p.sid+' · 회차 ID '+p.first+' ~ '+(p.last||'최신화')+(p.ocr?' · OCR':'')+(p.waitfree?' · 기다무 사용':' · 기다무 꺼짐')),
         button('예약 해제',async()=>{
           if(!confirm('예약을 해제하면 기존 TXT 자동 실행 설정이 다시 적용됩니다. 계속할까요?'))return;
           notice((await call('mobile_cancel',p.sid)).msg);await shelf();
@@ -98,34 +98,40 @@ if(page==='mobile'){
     }catch(e){$id('mb-status').textContent=e.message;}finally{busy=false;}
   }
   function summary(){
+    $id('mb-consent').checked=false;
     const from=first.selectedIndex,to=last.value?last.selectedIndex-1:book.episodes.length-1;
     const expiry=book.episodes[from]?.expires;
-    $id('mb-summary').textContent=(to<from?'종료 회차를 확인하세요.':'선택 '+(to-from+1)+'개')+
+    $id('mb-summary').textContent=(to<from?'종료 회차를 확인하세요.':'선택 '+(to-from+1)+'개 · 시작 ID '+first.value)+
       (expiry?' · 첫 회차 대여 만료 '+time(expiry):'');
   }
   first.onchange=()=>{last.value=first.value;summary();};last.onchange=summary;
+  $id('mb-url').oninput=()=>{book=null;$id('mb-range').hidden=true;$id('mb-consent').checked=false;};
   bind('mb-analyze',async()=>{
     const input=$id('mb-url').value.trim();
     $id('mb-range').hidden=true;$id('mb-consent').checked=false;
     $id('mb-info').textContent='카카오페이지에서 회차 목록을 확인하고 있습니다.';
     try{book=(await call('mobile_catalog',input)).data;}
     catch(e){$id('mb-info').textContent=e.message;return;}
+    if(input!==$id('mb-url').value.trim()){book=null;$id('mb-info').textContent='입력이 변경됐습니다. 다시 조회하세요.';return;}
     const pid=input.match(/\/viewer\/(\d+)/)?.[1];
-    const select=pid||String(book.episodes[0].pid);
+    const select=pid||String(book.selected_pid||book.episodes[0].pid);
     first.replaceChildren();last.replaceChildren(new Option('최신화까지 계속',''));
     for(const ep of book.episodes){
       const text=ep.number+' · '+ep.title+' ['+(access[ep.access]||'미확인')+']';
       first.add(new Option(text,ep.pid));last.add(new Option(text,ep.pid));
     }
     first.value=select;last.value=select;
+    $id('mb-waitfree').checked=false;
     if(!first.value){$id('mb-info').textContent='주소의 회차가 작품 목록에 없습니다.';return;}
-    $id('mb-info').textContent=book.title+' · '+book.episodes.length+'개 · 기다무 '+(book.waitfree_charged?'충전됨':'미충전 또는 해당 없음');
+    $id('mb-info').textContent=book.title+' · '+book.episodes.length+'개 · 기다무 '+(book.waitfree_charged==null?'확인 불가':book.waitfree_charged?'충전됨':'미충전 또는 해당 없음');
     $id('mb-range').hidden=false;summary();
   });
   async function save(command){
-    if(!book||!$id('mb-consent').checked)throw new Error('선택한 범위의 이미지 저장 허용 여부를 확인하세요.');
+    if(!book||!first.value||!$id('mb-consent').checked)throw new Error('선택한 범위의 이미지 저장 허용 여부를 확인하세요.');
     if(command==='mobile_plan'&&planned.some(p=>p.sid===book.sid)&&!confirm('기존 예약 범위를 변경하시겠습니까?'))return;
-    const result=await call(command,JSON.stringify({sid:book.sid,first:first.value,last:last.value,allow:true,ocr:$id('mb-ocr').checked}));
+    const waitfree=$id('mb-waitfree').checked;
+    if(waitfree&&!confirm(book.title+' · '+(command==='mobile_plan'?'자동 확인과 수동 실행마다':'이번 저장에')+' 기다무를 최대 1장 사용합니다. 계속할까요?'))return;
+    const result=await call(command,JSON.stringify({sid:book.sid,first:first.value,last:last.value,allow:true,ocr:$id('mb-ocr').checked,waitfree}));
     notice(result.msg);if(command==='mobile_run')active=true;await progress();await shelf();
   }
   bind('mb-run',()=>save('mobile_run'));bind('mb-plan',()=>save('mobile_plan'));

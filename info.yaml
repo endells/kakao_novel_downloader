@@ -1,6 +1,6 @@
 package_name: kakao_novel_downloader
 title: 카카오소설 다운로더
-description: 카카오 웹소설 회차 관리와 휴대폰용 PNG·CBZ·한글 OCR 저장
-version: 0.3.0
+description: 카카오 웹소설 회차 관리와 NAS용 PNG·CBZ·한글 OCR 저장
+version: 0.3.1
 developer: endells
 home: https://github.com/endells/kakao_novel_downloader

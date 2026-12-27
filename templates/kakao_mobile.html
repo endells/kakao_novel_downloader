@@ -19,7 +19,7 @@
 }
 </style>
 <section class="kn-card">
-  <div class="mb-head"><h4>휴대폰으로 받기</h4><span id="mb-count" class="kn-pill"></span></div>
+  <div class="mb-head"><h4>NAS 저장 파일</h4><span id="mb-count" class="kn-pill"></span></div>
   <p class="kn-help">인터넷이 끊기기 전에 휴대폰에 저장하세요. TXT는 문서 앱에서, CBZ는 만화 뷰어에서 열 수 있습니다. CBZ의 확장자를 ZIP으로 바꾸면 PNG를 꺼낼 수 있습니다.</p>
   <div class="mb-bar"><input id="mb-search" type="text" placeholder="작품명, 회차, 작품 번호 검색" aria-label="보관함 검색">
     <button class="kn-btn" id="mb-refresh">목록 갱신</button></div>
@@ -31,17 +31,19 @@
 </section>
 <section class="kn-card">
   <div class="mb-head"><h4>회차 저장</h4><button class="kn-btn" id="mb-ping">도우미 연결 확인</button></div>
-  <div class="mb-bar"><input type="text" id="mb-url" placeholder="작품 주소, 회차 주소 또는 작품 번호" aria-label="작품 주소">
+  <div class="mb-bar"><input type="text" id="mb-url" placeholder="작품 번호 · 기존 회차 ID · 전체 주소" aria-label="작품 주소">
     <button class="kn-btn primary" id="mb-analyze">회차 조회</button></div>
-  <p id="mb-info" class="kn-help">회차 주소를 붙여 넣으면 해당 회차 하나를 선택합니다. 저장한 회차는 건너뛰고 잠긴 회차에서 멈춥니다.</p>
+  <p id="mb-info" class="kn-help">이미 조회한 작품은 회차 ID만 입력해도 됩니다. 처음 보는 회차는 전체 뷰어 주소를 붙여 넣으세요. 저장한 회차는 건너뜁니다.</p>
   <div id="mb-range" hidden>
     <div class="kn-grid"><div><label for="mb-first">시작 회차</label><select id="mb-first"></select></div>
       <div><label for="mb-last">종료 회차</label><select id="mb-last"></select></div></div>
     <p id="mb-summary" class="kn-help"></p>
     <label><input type="checkbox" id="mb-ocr" checked> PNG와 CBZ를 저장한 뒤 한글 OCR로 TXT 만들기</label>
     <p class="kn-help">OCR에서 오탈자나 줄바꿈 오류가 생길 수 있습니다. 나중에 원본 CBZ만으로 다시 판독할 수 있습니다.</p>
+    <label><input type="checkbox" id="mb-waitfree"> 이미지 저장 시 기다무 사용</label>
+    <p class="kn-help">충전된 기다무를 작품당 한 번 실행할 때 최대 1장 사용합니다. 유료 이용권과 캐시는 쓰지 않습니다.</p>
     <label><input type="checkbox" id="mb-consent"> 선택한 회차의 이미지 저장이 허용됨을 확인했습니다.</label>
-    <p class="kn-help">카카오페이지 약관과 사용 기간을 지켜 주세요. 이 메뉴에서는 결제하거나 기다무를 사용하지 않습니다.</p>
+    <p class="kn-help">카카오페이지 약관과 사용 기간을 지켜 주세요.</p>
     <div class="mb-bar"><button id="mb-run" class="kn-btn primary">지금 저장</button>
       <button id="mb-plan" class="kn-btn">자동 확인에 등록</button></div>
     <p class="kn-help">자동 확인은 설정에서 켭니다. 작품당 한 범위만 예약할 수 있습니다. 예약 중에는 해당 작품의 기존 TXT 자동 실행을 쉬며, 예약을 해제하면 다시 적용됩니다.</p>

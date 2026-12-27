@@ -18,6 +18,15 @@ class Error(Exception):
     pass
 
 
+class ApiError(Error):
+    def __init__(self, path, code):
+        self.code = code if isinstance(code,int) else None
+        stage = {'/api/gateway/api/v2/content/product/list':'작품 목록 조회',
+                 '/api/gateway/api/v1/ticket/my':'이용권 조회',
+                 '/api/gateway/api/v1/viewer/data':'회차 조회'}.get(path,'카카오 API 처리')
+        super().__init__('%s 거부 (코드 %s)' % (stage, self.code if self.code is not None else '미확인'))
+
+
 class AuthError(Error):
     pass
 
@@ -285,7 +294,7 @@ class Client:
             raise AuthError('카카오 인증이 만료되었습니다. 로그인 쿠키를 갱신하세요.')
         if code != 0:
             # 원문 응답에는 토큰/개인정보가 들어갈 수 있어 로그로 돌려주지 않음.
-            raise Error('카카오 API 처리 거부 (코드 %s)' % code)
+            raise ApiError(path, code)
         return body
 
     def result(self, path, **kwargs):

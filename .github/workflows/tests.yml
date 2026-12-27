@@ -19,6 +19,6 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - run: python -m pip install jinja2 && python tests/render_mobile.py > mobile.html
+      - run: python -m pip install jinja2 && python tests/render_mobile.py > mobile.html && python tests/render_mobile.py works > works.html
       - run: docker build -t ff-reader-test ./reader
-      - run: docker run --rm --network none --shm-size=512m --cap-drop ALL --security-opt no-new-privileges -v "$PWD/mobile.html:/app/mobile.html:ro" -v "$PWD/reader/smoke.py:/app/smoke.py:ro" ff-reader-test python /app/smoke.py
+      - run: docker run --rm --network none --shm-size=512m --cap-drop ALL --security-opt no-new-privileges -v "$PWD/works.html:/app/works.html:ro" -v "$PWD/mobile.html:/app/mobile.html:ro" -v "$PWD/reader/smoke.py:/app/smoke.py:ro" ff-reader-test python /app/smoke.py

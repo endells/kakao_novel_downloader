@@ -10,18 +10,29 @@
 .kn-help{opacity:.72;font-size:13px;margin:5px 0 12px}.kn-btn{padding:7px 13px;border:1px solid #8886;border-radius:7px;background:transparent;color:inherit;cursor:pointer;margin:3px}.kn-btn.primary{background:#f5d74c;color:#242a3a;border-color:#f5d74c;font-weight:600}.kn-btn:disabled{opacity:.4;cursor:default}
 .kn-actions{display:flex;gap:5px;align-items:center;flex-wrap:wrap}.kn-pill{background:#8882;border-radius:20px;padding:3px 10px;font-size:12px}.kn-scroll{overflow:auto;max-height:520px}.kn table{width:100%;font-size:13px;min-width:650px}.kn th,.kn td{padding:10px 9px;text-align:left;border-bottom:1px solid #8883}.kn th{font-size:12px;opacity:.7}.kn td small{display:block;opacity:.7}.kn-work-title{font-size:18px;font-weight:700}.kn-muted{opacity:.7}.kn-log{font-family:monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto}.kn-warning{border-left:4px solid #edba35;padding:10px 14px;background:#eabc2512}.kn-msg{padding:12px 16px;border-radius:8px;background:#4687c222;margin-bottom:14px;white-space:pre-wrap}.kn-msg.error{background:#d94e4e22}.kn [hidden]{display:none!important}
 .kn-guide{border:1px solid #8884;border-radius:8px;padding:16px;margin:12px 0 20px}.kn-guide p{margin:8px 0}.kn-current{padding:10px 12px;border-left:3px solid #e4bd38;background:#e4bd3810;white-space:pre-wrap}.kn #copy-editor h5{margin-top:24px;font-weight:700}.kn-guide code{color:inherit;overflow-wrap:anywhere}.kn #copy-editor .kn-help{font-size:14px;opacity:.88}
+.kn-img-panel{margin-top:14px;border:1px solid #8885;border-radius:12px;padding:16px;background:#8881}
+.kn-img-panel .kn-grid{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
+.kn-img-panel select{display:block;margin-top:6px;min-width:0;font-size:14px;max-width:100%}
+.kn-img-panel label{min-width:0}.kn .kn-quick{margin:10px 0}.kn .kn-quick input{flex:1 1 210px;max-width:300px}
+.kn-image-summary{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:8px}
+.kn-result{font-size:14px;overflow-wrap:anywhere;margin:8px 0}.kn-result:empty{display:none}
+.kn-img-files{border-top:1px solid #8884;padding-top:12px}.kn-image-list{max-height:420px;overflow:auto}
+.kn-image-record{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;padding:12px 0;border-bottom:1px solid #8883}
+.kn-image-record>div{min-width:0;flex:1 1 250px;overflow-wrap:anywhere}.kn-path{font:12px/1.6 monospace;opacity:.83;overflow-wrap:anywhere}
+.kn .kn-image-record .kn-help{margin:0}
+@media(max-width:600px){.kn .kn-img-panel,.kn .kn-card{padding:12px}.kn .kn-img-panel .kn-btn{min-height:40px}.kn .kn-quick input{max-width:none}.kn .kn-work-title{overflow-wrap:anywhere}}
 </style>
 <div class="kn">
-  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.3.0</small><h2>카카오소설 다운로더</h2><p>작품별 회차 관리와 오프라인 읽기</p></div>
+  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.3.1</small><h2>카카오소설 다운로더</h2><p>작품별 회차 관리와 오프라인 읽기</p></div>
   <div class="kn-nav">
-    {% for key,label in [('works','내 작품 / 진행'),('mobile','휴대폰 저장'),('add','작품 등록 / 수동'),('copy','시즌별 파일 복사'),('setting','설정 / 스케줄'),('history','이력 / 오류'),('logs','실행 로그')] %}
+    {% for key,label in [('works','내 작품 / 진행'),('mobile','이미지 보관함'),('add','작품 등록 / 수동'),('copy','시즌별 파일 복사'),('setting','설정 / 스케줄'),('history','이력 / 오류'),('logs','실행 로그')] %}
     <a href="/{{ package_name }}/basic/{{ key }}" class="{{ 'active' if page==key else '' }}">{{ label }}</a>
     {% endfor %}
   </div>
   <p class="kn-help" id="visit-state" role="status">로그인 상태 확인 중…</p>
   <div id="kn-message" class="kn-msg" hidden role="status"></div>
   {% if page == 'works' %}
-  <div class="kn-card"><div class="kn-actions"><button class="kn-btn primary" id="run-all">등록 작품 실행</button><button class="kn-btn" id="stop">중지</button><span id="schedule" class="kn-pill"></span><span id="progress"></span></div><p class="kn-help">작품별 1회 실행당 기다무는 최대 1장 사용합니다. 잠금·충전 대기 회차를 건너뛰어 뒤쪽 이용권을 사용하지 않습니다.</p></div>
+  <div class="kn-card"><div class="kn-actions"><button class="kn-btn primary" id="run-all">등록 작품 실행</button><button class="kn-btn" id="stop">중지</button><span id="schedule" class="kn-pill"></span><span id="progress"></span></div><p class="kn-help">기다무는 이미지와 TXT에서 따로 설정합니다. 현재 방식에서 사용을 켜면 작품당 실행마다 최대 1장을 사용합니다.</p></div>
   <div id="works"></div>
   <div class="kn-card"><h5>최근 작업 기록 <small class="kn-muted">한국 시각</small></h5><div class="kn-log" id="logs"></div></div>
   {% elif page == 'add' %}
@@ -29,7 +40,7 @@
   <div class="kn-card" id="analysis" hidden><h4 id="analysis-title"></h4><p id="analysis-info" class="kn-help"></p>
     <div class="kn-grid"><div><label for="start-episode">시작 회차</label><select id="start-episode"></select></div><div><label for="end-episode">종료 회차</label><select id="end-episode"></select></div></div>
     <p class="kn-help">목록 순번은 외전·특별편을 포함한 카카오 목록 순서입니다. 제목의 “100화”와 순번 100이 다를 수 있으니 회차 제목을 확인하세요. 시작 회차 자체를 포함합니다.</p>
-    <label><input type="checkbox" id="waitfree"> 이 작품의 기다무 대여권 사용</label><p class="kn-help">기다무 충전과 대상 회차 여부가 확인될 때만 사용합니다. 일반 대여권·소장권·캐시는 사용하지 않습니다.</p>
+    <label><input type="checkbox" id="waitfree"> TXT 저장 시 기다무 사용</label><p class="kn-help">기다무 충전과 대상 회차 여부가 확인될 때만 사용합니다. 일반 대여권·소장권·캐시는 사용하지 않습니다.</p>
     <button id="register" class="kn-btn primary">내 작품에 저장</button><button id="register-run" class="kn-btn">저장하고 지금 실행</button>
     <div class="kn-scroll"><table><thead><tr><th>목록 순번</th><th>회차 제목</th><th>접근 상태</th><th></th></tr></thead><tbody id="episodes"></tbody></table></div>
   </div>
@@ -132,11 +143,11 @@ const endpoint={{ ('/' + package_name + '/ajax/basic/command')|tojson }};
 const token={{ csrf|tojson }}, page={{ page|tojson }};
 const $id=id=>document.getElementById(id);
 let analysis=null, polling=false,visit=null;
-const labels={unsupported:'저장 불가 · 자동 확인 보류',ready:'대기',running:'진행 중',waiting:'충전 대기',ineligible:'기다무 확인 필요',attention:'확인 필요',locked:'잠금 대기',limit:'실행 한도',caught_up:'최신 / 범위 완료',auth:'쿠키 만료',error:'오류',paused:'중지',completed:'저장 완료',ticket_pending:'이용권 확인 필요',ticket_uncertain:'대여 결과 확인 필요',rented:'대여됨 / 본문 재시도',failed:'실패',missing:'파일 / 대여 확인 필요',retry:'재시도 대기'};
+const labels={unsupported:'저장 불가 · 자동 확인 보류',ready:'대기',running:'진행 중',waiting:'충전 대기',ineligible:'기다무 확인 필요',attention:'확인 필요',locked:'잠금 대기',limit:'실행 한도',caught_up:'최신 / 범위 완료',auth:'쿠키 만료',error:'오류',paused:'중지',completed:'저장 완료',ticket_pending:'이용권 확인 필요',ticket_uncertain:'대여 결과 확인 필요',rented:'대여됨',failed:'실패',missing:'파일 / 대여 확인 필요',retry:'재시도 대기'};
 const access={free:'무료',owned:'소장',rented:'대여',locked:'잠금'};
 function notice(msg,error=false){const el=$id('kn-message');el.hidden=false;el.textContent=msg;el.classList.toggle('error',error);}
 async function call(command,arg1='',arg2=''){
-  if(visit&&['mobile_run','mobile_plan','mobile_ocr','mobile_catalog','analyze','verify','save','run'].includes(command))await visit;
+  if(visit&&['work_images','work_ocr','mobile_cancel','mobile_run','mobile_plan','mobile_ocr','mobile_catalog','analyze','verify','save','run'].includes(command))await visit;
   const body=new URLSearchParams({command,arg1:String(arg1),arg2:String(arg2),csrf_token:token});
   const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body,credentials:'same-origin'});
   if(!response.ok)throw new Error('FF 응답 오류 '+response.status+' · 페이지를 새로고침하세요.');
@@ -153,23 +164,41 @@ $id('visit-state').textContent='로그인 쿠키 미설정 · 이미 저장한 �
 {% endif %}
 {% if page == 'mobile' %}{% include 'kakao_mobile.js' %}{% endif %}
 function time(value){if(!value)return '';const d=new Date(value);return isNaN(d)?value:d.toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false});}
+{% if page == 'works' %}{% include 'kakao_work_images.js' %}{% endif %}
 async function update(){if(polling||page!=='works')return;polling=true;try{
   const data=await call('status'),st=data.state;
   $id('schedule').textContent=data.scheduled?'자동 확인 켜짐':'자동 확인 꺼짐';
   $id('progress').textContent=st.message+(st.episode?' · '+st.episode:'')+' · 이번 실행 '+st.completed+'개 저장';
   $id('run-all').disabled=st.active;$id('stop').disabled=!st.active;
-  const box=$id('works');box.replaceChildren();
+  const box=$id('works');
+  const ids=new Set(data.works.map(w=>String(w.sid)));
+  for(const item of Array.from(box.children))if(!ids.has(item.dataset.sid))item.remove();
   if(!data.works.length){box.append(node('div','등록된 작품이 없습니다. 설정에서 쿠키를 저장한 뒤 작품 등록 메뉴에서 시작 회차를 선택하세요.','kn-card'));}
-  for(const w of data.works){const card=node('div',undefined,'kn-card');card.append(node('div',w.title,'kn-work-title'));
-    card.append(node('p','작품 '+w.sid+' · '+w.completed+'개 저장 · '+(w.waitfree?'기다무 사용':'기다무 꺼짐')+' · '+(labels[w.status]||w.status),'kn-help'));
-    card.append(node('p',w.message||'실행 준비 완료'));
+  for(const w of data.works){
+    const key=JSON.stringify([w.title,w.status,w.message,w.blocked_pid,w.image_plan,w.start_pid,w.end_pid,w.enabled,w.waitfree,w.completed]);
+    const prev=box.querySelector('[data-sid="'+w.sid+'"]');
+    if(prev&&prev.workKey===key){
+      if(prev.currentWork.image_count!==w.image_count||prev.currentWork.ocr_count!==w.ocr_count){
+        prev.querySelector('.kn-image-summary strong').textContent='이미지 '+w.image_count+'회차';
+        prev.querySelector('.kn-image-summary span').textContent='OCR '+w.ocr_count+'회차';
+      }
+      const result=prev.querySelector('.kn-image-outcome');
+      result.textContent=w.image_result?time(w.image_result.updated)+' · '+w.image_result.message:'';
+      result.classList.toggle('kn-warning',w.image_result?.level==='warning');
+      await prev.refreshPanel(w,st.active);
+      continue;
+    }
+    const card=node('div',undefined,'kn-card');card.dataset.sid=w.sid;card.workKey=key;
+    card.append(node('div',w.title,'kn-work-title'));
+    card.append(node('p','작품 '+w.sid+' · TXT '+w.completed+'회차 · '+(w.image_plan?'이미지 모드 · '+(w.image_plan.waitfree?'기다무 사용':'기다무 꺼짐'):(w.waitfree?'기다무 사용':'기다무 꺼짐')+' · '+(labels[w.status]||w.status)),'kn-help'));
+    if(!w.image_plan)card.append(node('p',w.message?'TXT · '+w.message:'실행 준비 완료'));
     const row=node('div',undefined,'kn-actions');
     if(w.status==='unsupported' && w.blocked_pid){
       const viewer=node('a','카카오페이지에서 열기','kn-btn primary');
       viewer.href='https://page.kakao.com/content/'+w.sid+'/viewer/'+w.blocked_pid+'/';
       viewer.target='_blank';viewer.rel='noopener noreferrer';row.append(viewer);
     }
-    if(w.status==='attention' && w.blocked_pid){
+    if(!w.image_plan && w.status==='attention' && w.blocked_pid){
       card.append(node('p','회차 ID '+w.blocked_pid+' · 먼저 기존 권한으로 복구해 보세요. 카카오페이지에서 대여 여부를 확인한 뒤에만 재사용을 허용하세요.','kn-help'));
       row.append(button('이용권 없이 복구',async()=>{
         notice((await call('recover',w.sid,w.blocked_pid)).msg);await update();
@@ -180,19 +209,19 @@ async function update(){if(polling||page!=='works')return;polling=true;try{
         }
       }));
     }
-    if(w.status==='unsupported' && w.blocked_pid){
-      row.append(button('이 회차만 재확인',async()=>{notice((await call('recover',w.sid,w.blocked_pid)).msg);await update();}));
+    if(!w.image_plan && w.status==='unsupported' && w.blocked_pid){
+      row.append(button('TXT로 이 회차만 재확인',async()=>{notice((await call('recover',w.sid,w.blocked_pid)).msg);await update();}));
     }else{
-      row.append(button('지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},!w.blocked_pid));
+      row.append(button(w.image_plan?'이미지 지금 실행':'지금 실행',async()=>{notice((await call('run',w.sid)).msg);await update();},!w.blocked_pid));
     }
-    const mobile=node('a','휴대폰 저장','kn-btn');
-    mobile.href={{ ('/' + package_name + '/basic/mobile?sid=')|tojson }}+w.sid;row.append(mobile);
-    const edit=node('a','시작 / 종료 회차 변경','kn-btn');edit.href={{ ('/' + package_name + '/basic/add?sid=')|tojson }}+w.sid;row.append(edit);
+    card.append(row);
+    imagePanel(card,w,row,st.active);
+    const edit=node('a','TXT 범위 변경','kn-btn');edit.href={{ ('/' + package_name + '/basic/add?sid=')|tojson }}+w.sid;row.append(edit);
     row.append(button(w.enabled?'자동 대상 해제':'자동 대상 등록',async()=>{await call('toggle',w.sid,w.enabled?'0':'1');await update();}));
     row.append(button('EPUB 다시 만들기',async()=>notice((await call('epub',w.sid)).msg)));
     row.append(button('목록에서 제거',async()=>{if(confirm('작품 목록에서 제거할까요? 받은 파일과 이력은 유지됩니다.')){await call('remove',w.sid);await update();}}));
-    if(st.active)row.querySelectorAll('button').forEach(b=>b.disabled=true);
-    card.append(row);box.append(card);
+    if(st.active)row.querySelectorAll('button:not(.kn-view-only)').forEach(b=>b.disabled=true);
+    if(prev)prev.replaceWith(card);else box.append(card);
   }
   $id('logs').textContent=data.logs.map(r=>time(r.time)+' ['+r.level+'] '+(r.sid?r.sid+' ':'')+r.message).join('\n');
 }catch(e){notice(e.message,true);}finally{polling=false;}}

@@ -1,5 +1,7 @@
-"""휴대폰용 PNG / CBZ / OCR. 기존 TXT·대여 이력과 독립적으로 동작한다."""
+"""NAS용 PNG / CBZ / OCR. TXT와 저장 이력을 분리하고 대여 기록은 공유한다."""
 import io
+import re
+from urllib.parse import urlparse
 import json
 import shutil
 import socket
@@ -11,13 +13,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timedelta
 
-from .client import Error, AuthError, KST, series_id
+from .client import Error, ApiError, AuthError, KST, series_id
 from .alerts import notify, destinations
 from .storage import atomic_bytes, digest, safe_name
 
 FAILURES = {
     'redirect': '로그인 또는 다른 화면으로 이동했습니다. 카카오페이지에서 로그인과 열람권을 확인하세요.',
-    'dialog': '안내 또는 결제 창이 표시되어 중지했습니다. 이용권은 요청하지 않았습니다.',
+    'dialog': '안내 또는 결제 창이 표시되어 중지했습니다. 카카오페이지에서 대여 내역을 확인하세요.',
     'counter': '쪽수 표시를 확인할 수 없거나 순서가 변경됐습니다. 페이지 보기 설정을 확인하세요.',
     'access': '뷰어 접근이 거부되었습니다. 카카오페이지에서 열람 여부를 확인하세요.',
     'start': '첫 쪽에서 시작하지 않았습니다. 공식 뷰어에서 첫 쪽으로 이동해 주세요.',
@@ -87,9 +89,121 @@ class Mobile:
                     folder TEXT, saved TEXT, screens INTEGER, checksum TEXT,
                     ocr_saved TEXT, ocr_sha TEXT, ocr_note TEXT,
                     PRIMARY KEY(sid,pid));
+                CREATE TABLE IF NOT EXISTS image_results(
+                    sid INTEGER PRIMARY KEY, updated TEXT, level TEXT, message TEXT);
                 CREATE TABLE IF NOT EXISTS mobile_plans(
-                    sid INTEGER PRIMARY KEY, first INTEGER, last INTEGER, ocr INTEGER);
+                    sid INTEGER PRIMARY KEY, first INTEGER, last INTEGER, ocr INTEGER,
+                    waitfree INTEGER NOT NULL DEFAULT 0);
             """)
+            if 'waitfree' not in {r[1] for r in db.execute('PRAGMA table_info(mobile_plans)')}:
+                db.execute('ALTER TABLE mobile_plans ADD COLUMN waitfree INTEGER NOT NULL DEFAULT 0')
+
+    def target(self, value):
+        """전체 주소의 작품·회차 쌍, 또는 이미 조회한 회차의 소속을 확인한다."""
+        raw = str(value or '').strip()
+        number = series_id(raw)
+        if not raw.isdecimal():
+            match = re.fullmatch(r'/content/[1-9]\d{0,14}(?:/viewer/([1-9]\d{0,14}))?/?',
+                                 urlparse(raw).path)
+            if not match:
+                raise Error('작품 또는 회차의 전체 주소를 확인하세요.')
+            return number, int(match[1]) if match[1] else None
+        with self.e.connect() as db:
+            # 처음 설치한 버전의 저장 이력과 목록도 그대로 사용한다.
+            hits = {row[0] for row in db.execute("""
+                SELECT sid FROM episodes WHERE pid=?1
+                UNION SELECT sid FROM mobile_files WHERE pid=?1
+                UNION SELECT sid FROM works WHERE ?1 IN (start_pid, end_pid, blocked_pid)
+                UNION SELECT sid FROM mobile_plans WHERE ?1 IN (first, last)
+                """, (number,))}
+            known_series = db.execute("""SELECT sid FROM catalog WHERE sid=?1
+                                     UNION SELECT sid FROM works WHERE sid=?1""", (number,)).fetchone()
+            for row in db.execute("SELECT sid,data FROM catalog WHERE instr(data,?)>0",(raw,)):
+                if any(ep['pid']==number for ep in json.loads(row['data'])['episodes']):
+                    hits.add(row['sid'])
+        if len(hits)>1 or (known_series and hits):
+            raise Error('여러 작품과 일치하는 번호입니다. 작품 또는 회차의 전체 주소를 붙여 넣으세요.')
+        if hits:
+            return hits.pop(), number
+        return number, None
+
+    def lookup(self, value, read_cookie):
+        sid, pid = self.target(value)
+        with self.e.operation():
+            cli = self.e.client_factory(read_cookie())
+            try:
+                try:
+                    data = self.e._catalog(cli, sid)
+                except ApiError as exc:
+                    if exc.code == -205 and pid is None and str(value).strip().isdecimal():
+                        raise Error('작품 목록 조회 거부 (코드 -205). 입력한 번호가 회차 ID라면 '
+                                    '작품 화면에서 선택하거나 /content/작품ID/viewer/회차ID/ 전체 주소를 넣으세요.') from None
+                    raise
+                if pid is not None and not any(ep['pid']==pid for ep in data['episodes']):
+                    raise Error('조회된 작품 목록에 입력한 회차가 없습니다. 전체 주소를 확인하세요.')
+                # 부가 정보인 기다무 상태 조회 실패로 성공한 목록 조회까지 무효화하지 않는다.
+                try:
+                    charged = (cli.tickets(sid).get('waitfree') or {}).get('charged_complete')
+                except AuthError:
+                    raise
+                except Error:
+                    charged = None
+                return dict(sid=sid, title=data['title'], episodes=data['episodes'], selected_pid=pid,
+                            waitfree_charged=charged if isinstance(charged,bool) else None)
+            finally:
+                cli.close()
+
+    def annotate(self, works):
+        """진행 화면의 짧은 상태 조회에 전체 카탈로그와 경로를 포함하지 않는다."""
+        with self.e.connect() as db:
+            plans = {r['sid']:dict(r) for r in db.execute('SELECT * FROM mobile_plans')}
+            stats = {r['sid']:r for r in db.execute("""
+                SELECT sid,COUNT(*) AS images,COUNT(ocr_sha) AS texts,
+                       MAX(saved) AS saved,MAX(ocr_saved) AS converted
+                FROM mobile_files GROUP BY sid""")}
+            results = {r['sid']:dict(r) for r in db.execute('SELECT * FROM image_results')}
+        for w in works:
+            row = stats.get(w['sid'])
+            w.update(image_plan=plans.get(w['sid']), image_result=results.get(w['sid']),
+                     image_count=row['images'] if row else 0, ocr_count=row['texts'] if row else 0,
+                     image_saved=row['saved'] if row else None, ocr_saved=row['converted'] if row else None)
+
+    def details(self, sid, read_cookie=None):
+        with self.e.connect() as db:
+            work = db.execute('SELECT * FROM works WHERE sid=?',(sid,)).fetchone()
+            if not work:
+                raise Error('내 작품 목록을 새로고침하세요.')
+            images = [dict(r) for r in db.execute("""
+                SELECT pid,number,title,folder,screens,saved,ocr_saved,ocr_note
+                FROM mobile_files WHERE sid=? ORDER BY number DESC,pid DESC""",(sid,))]
+        if read_cookie:
+            book = self.lookup('https://page.kakao.com/content/%s/' % sid,read_cookie)
+        else:
+            book = self.e.cached(sid)
+        return dict(episodes=book['episodes'], images=images)
+
+    def outcome(self, sid, message, level='info'):
+        from .core import now
+        with self.e.connect() as db:
+            db.execute('INSERT OR REPLACE INTO image_results VALUES(?,?,?,?)',
+                       (sid, now(), level, message))
+        self.e.event(sid,'[이미지] '+message, level)
+
+    def pending(self, cfg, sid):
+        """기존 CBZ가 있는 회차를 일괄 판독한다. 카카오 세션은 사용하지 않는다."""
+        with self.e.connect() as db:
+            ids = [r[0] for r in db.execute("""SELECT pid FROM mobile_files
+                WHERE sid=? AND ocr_sha IS NULL ORDER BY number,pid""",(sid,))]
+        if not ids:
+            return '변환할 이미지가 없습니다.'
+        for pid in ids[:cfg['max_per_title']]:
+            self.check()
+            note = self.ocr(cfg,sid,pid)
+            self.e.event(sid,'[이미지] OCR 완료 · 회차 ID %s %s' % (pid,note))
+            with self.e.lock:
+                self.e.state['completed'] += 1
+        remaining = len(ids)-self.e.state['completed']
+        return 'OCR 완료 · 남은 회차 %d개' % remaining
 
     def ping(self):
         with exchange(self.sock, dict(op='ping')) as receive:
@@ -176,11 +290,13 @@ class Mobile:
         sid = series_id(raw['sid'])
         first, last = int(raw['first']), int(raw['last'] or 0)
         self.selection(self.e.cached(sid), first, last)
-        return dict(sid=sid, first=first, last=last, ocr=int(raw.get('ocr') is True))
+        return dict(sid=sid, first=first, last=last, ocr=int(raw.get('ocr') is True),
+                    waitfree=int(raw.get('waitfree') is True))
 
     def save_plan(self, plan):
         with self.e.operation(), self.e.connect() as db:
-            db.execute('INSERT OR REPLACE INTO mobile_plans VALUES(:sid,:first,:last,:ocr)', plan)
+            db.execute('''INSERT OR REPLACE INTO mobile_plans(sid,first,last,ocr,waitfree)
+                          VALUES(:sid,:first,:last,:ocr,:waitfree)''', dict({'waitfree':0}, **plan))
 
     def remove_plan(self, sid):
         with self.e.operation(), self.e.connect() as db:
@@ -205,16 +321,22 @@ class Mobile:
         if self.e.stop_event.is_set():
             raise Error('중지 요청을 받았습니다. 완료된 파일은 유지됩니다.')
 
-    def capture(self, cli, cfg, catalog, ep):
-        from .core import now
-        sid, pid = catalog['sid'], ep['pid']
+    @staticmethod
+    def destination(cfg, sid, ep):
+        pid = ep['pid']
         root = Path(cfg['download_path']).resolve()
         base = inside(root / 'mobile' / str(sid), root)
         base.mkdir(parents=True, exist_ok=True)
         target = inside(base / ('%05d_%s [%s]' % (ep['number'], short(ep['title']), pid)), base)
         if target.exists():
             raise Error('같은 회차 폴더가 이미 있습니다. 기존 파일을 보호하기 위해 중지했습니다.')
-        tmp = Path(tempfile.mkdtemp(prefix='.part-', dir=str(base)))
+        return target
+
+    def capture(self, cli, cfg, catalog, ep):
+        from .core import now
+        sid, pid = catalog['sid'], ep['pid']
+        target = self.destination(cfg, sid, ep)
+        tmp = Path(tempfile.mkdtemp(prefix='.part-', dir=str(target.parent)))
         count, last, total, size = 0, 0, None, 0
         try:
             cookies = [c for c in json.loads(cli.cookie_snapshot()) if c.get('domain','').lstrip('.')
@@ -322,34 +444,71 @@ class Mobile:
                         due.append(item)
             if due:
                 notify(self.e,sid,'due%d' % due[0]['pid'],'12시간 안에 대여 만료 예정 %d개' % len(due))
-        count = 0
+        with self.e.connect() as db:
+            saved = {row['pid']:row['ocr_sha'] for row in db.execute(
+                'SELECT pid,ocr_sha FROM mobile_files WHERE sid=?',(sid,))}
+        count, used = 0, False
         for ep in selected:
             self.check()
             pid = ep['pid']
-            existing = self.record(sid, pid)
-            if existing and (not plan['ocr'] or existing['ocr_sha']):
+            existing = pid in saved
+            if existing and (not plan['ocr'] or saved[pid]):
                 continue
             if count >= cfg['max_per_title']:
                 return '이번 실행 한도에 도달했습니다. 같은 범위로 이어받을 수 있습니다.'
             self.progress('화면 준비 중', episode=ep['title'])
             if not existing:
                 if ep['access'] not in ('free', 'owned', 'rented'):
-                    if alerts and (cli.tickets(sid).get('waitfree') or {}).get('charged_complete') is True:
-                        notify(self.e,sid,'charged%d' % pid,'기다무 충전 완료 · 대상 회차를 확인하세요.')
-                    return ep['title'] + ' · 열람권 확인 필요. 구매나 대여를 요청하지 않았습니다.'
-                self.capture(cli, cfg, catalog, ep)
-                self.e.event(sid, '[휴대폰] PNG·CBZ 저장 완료 · ' + ep['title'])
+                    prefix = ep['title'] + ' · '
+                    if ep['access'] != 'locked':
+                        return prefix + '열람권 상태를 확인할 수 없습니다.'
+                    ready = cli.ready(pid)
+                    if (ready.get('single') or {}).get('is_done') is not True:
+                        if not plan.get('waitfree'):
+                            if alerts and (cli.tickets(sid).get('waitfree') or {}).get('charged_complete') is True:
+                                notify(self.e,sid,'charged%d' % pid,'기다무 충전 완료 · 대상 회차를 확인하세요.')
+                            return prefix + '열람권 확인 필요 · 이미지 기다무 사용 꺼짐'
+                        if used:
+                            return prefix + '이번 실행에서 기다무 1장 사용 완료 · 다음 실행에서 이어받습니다.'
+                        row = self.e.episode_record(sid, pid)
+                        if row and (row.get('ticket_uid') or row.get('path') or row['status'] in (
+                                'ticket_pending','ticket_uncertain','rented','completed','missing','unsupported')):
+                            return prefix + '이전 대여 또는 저장 이력이 있어 기다무를 사용하지 않았습니다. 카카오페이지에서 열람권을 확인하세요.'
+                        # 조회 중 연결이 끊기거나 경로가 바뀌었다면 대여 요청 전에 중단한다.
+                        self.ping()
+                        try:
+                            with tempfile.TemporaryFile(dir=str(self.destination(cfg,sid,ep).parent)) as probe:
+                                probe.write(b'1')
+                                probe.flush()
+                        except OSError:
+                            raise Error('이미지 저장 폴더에 쓸 수 없습니다. 기다무를 사용하지 않았습니다.') from None
+                        self.check()
+                        status, reason, uid = self.e.use_waitfree(cli, sid, ep, ready)
+                        if not uid:
+                            if status=='attention':
+                                raise Error(prefix + reason)
+                            return prefix + reason
+                        used = True
+                        cli.open_rental(sid, pid, uid)
+                try:
+                    self.capture(cli, cfg, catalog, ep)
+                except Error as exc:
+                    raise Error('%s · 회차 ID %d · %s' % (ep['title'],pid,exc)) from None
+                self.e.event(sid, '[이미지] PNG·CBZ 저장 완료 · ' + ep['title'])
             if plan['ocr']:
-                note = self.ocr(cfg, sid, pid)
-                self.e.event(sid, '[휴대폰] OCR 완료 · ' + ep['title'] + ' ' + note)
+                try:
+                    note = self.ocr(cfg, sid, pid)
+                except Error as exc:
+                    raise Error('%s · 이미지 저장됨 · OCR 실패 · %s' % (ep['title'],exc)) from None
+                self.e.event(sid, '[이미지] OCR 완료 · ' + ep['title'] + ' ' + note)
             count += 1
             with self.e.lock:
                 self.e.state['completed'] += 1
         if count and alerts:
-            notify(self.e,sid,'saved','휴대폰용 파일 저장 완료 %d개' % count)
-        return '저장 완료' if count else '이미 저장한 범위입니다.'
+            notify(self.e,sid,'saved','NAS용 파일 저장 완료 %d개' % count)
+        return ('이미지 작업 %d개 완료' % count + (' · 기다무 1장 사용' if used else '')) if count else '이미 저장한 범위입니다.'
 
-    def start(self, cfg, read_cookie=None, plan=None, ocr_only=None):
+    def start(self, cfg, read_cookie=None, plan=None, ocr_only=None, pending_sid=None):
         from .core import now
         guard = self.e.operation()
         guard.__enter__()
@@ -358,20 +517,22 @@ class Mobile:
             cli = None
             try:
                 self.ping()
-                if ocr_only:
+                if pending_sid is not None:
+                    self.progress(self.pending(cfg,sid),status='done')
+                elif ocr_only:
                     note = self.ocr(cfg, *ocr_only)
                     self.progress('한글 OCR 완료 ' + note, status='done', completed=1)
                 else:
                     cli = self.e.client_factory(read_cookie(), stop=self.e.stop_event)
                     msg = self.run(cli, cfg, plan)
                     self.progress(msg, status='done')
-                self.e.event(sid, '[휴대폰] ' + self.e.state['message'])
+                self.outcome(sid, self.e.state['message'])
             except Exception as exc:
                 if isinstance(exc,AuthError):
                     notify(self.e,0,'login','로그인 또는 접근권을 확인하세요.')
                 msg = str(exc) if isinstance(exc, Error) else '처리 실패 · ' + type(exc).__name__
                 self.progress(msg, status='stopped' if self.e.stop_event.is_set() else 'error')
-                self.e.event(sid, '[휴대폰] ' + msg, 'warning')
+                self.outcome(sid, msg, 'warning')
             finally:
                 try:
                     if cli:
@@ -380,7 +541,7 @@ class Mobile:
                     self.progress(self.e.state['message'], finished=now())
                     guard.__exit__(None, None, None)
         try:
-            sid = ocr_only[0] if ocr_only else plan['sid']
+            sid = pending_sid if pending_sid is not None else (ocr_only[0] if ocr_only else plan['sid'])
             self.e.stop_event.clear()
             self.progress('도우미 연결 중', status='running', started=now(), finished='',
                           episode='', completed=0, sid=sid)

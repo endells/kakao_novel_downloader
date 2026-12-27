@@ -15,6 +15,7 @@ from PIL import Image, ImageOps, ImageStat
 from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
 
 COUNT = re.compile(r'총\s*([\d,]+)\s*페이지\s*중(?:에서)?\s*([\d,]+)\s*페이지')
+VERSION = '0.3.2'
 LIMIT = 300
 MAX_BYTES = 160 * 1024 * 1024
 ALLOWED = {'kakao.com', 'page.kakao.com', 'bff-page.kakao.com'}
@@ -59,8 +60,8 @@ def position(page, path):
     return None
 
 
-def wait_position(page, path, previous):
-    deadline = time.monotonic() + (18 if previous is None else 7)
+def wait_position(page, path, previous, timeout=None):
+    deadline = time.monotonic() + (timeout or (18 if previous is None else 7))
     while time.monotonic() < deadline:
         pos = position(page, path)
         if pos and pos != previous:
@@ -69,6 +70,59 @@ def wait_position(page, path, previous):
                 return pos
         page.wait_for_timeout(180)
     raise Stop('counter')
+
+
+def turn_back(page, path, pos, label):
+    """해당 회차 뷰어의 명시적인 이동 버튼만 사용한다."""
+    button = page.get_by_role('button', name=label, exact=True)
+    if button.count() != 1 or not button.is_visible() or not button.is_enabled():
+        return None
+    if position(page, path) != pos:
+        raise Stop('counter')
+    try:
+        button.click(timeout=3000)
+    except BrowserTimeout:
+        # 클릭이 전달된 뒤 응답만 늦어졌을 수도 있다. 현재 위치부터 재확인한다.
+        return wait_position(page, path, None, timeout=3)
+    try:
+        return wait_position(page, path, pos, timeout=4)
+    except Stop as exc:
+        if str(exc) == 'counter' and position(page, path) == pos:
+            return None
+        raise
+
+
+def first_page(page, path, pos, report=None):
+    if pos[0] == 1:
+        return pos
+    # 이전 플러그인에는 새 응답 프레임을 보내지 않고 소켓 대기 시간 안에 끝낸다.
+    deadline = time.monotonic() + (180 if report else 25)
+    total = pos[1]
+    if report:
+        report(*pos)
+    target = turn_back(page, path, pos, '처음으로')
+    if target and target != pos:
+        if target[1] != total or target[0] > pos[0]:
+            raise Stop('counter')
+        pos = target
+        if report and pos[0] != 1:
+            report(*pos)
+    # 버튼이 없거나 작동하지 않으면 한 화면씩 되돌아간다. 반드시 같은 회차에서
+    # 쪽수가 줄어들어야 하며, 1쪽을 확인하기 전에는 어떤 이미지도 보내지 않는다.
+    while pos[0] > 1:
+        if time.monotonic() >= deadline:
+            raise Stop('rewind')
+        target = turn_back(page, path, pos, '이전 페이지')
+        if not target or target == pos:
+            raise Stop('rewind')
+        if target[1] != total or target[0] >= pos[0]:
+            raise Stop('counter')
+        pos = target
+        if report and pos[0] != 1:
+            report(*pos)
+    if report:
+        report(*pos)
+    return pos
 
 
 def grab(page, path, pos):
@@ -95,14 +149,12 @@ def grab(page, path, pos):
     raise Stop('empty')
 
 
-def capture(page, sid, pid, emit):
+def capture(page, sid, pid, emit, report=None):
     path = '/content/%d/viewer/%d' % (sid, pid)
     response = page.goto('https://page.kakao.com' + path + '/', wait_until='domcontentloaded', timeout=30000)
     if not response or not response.ok:
         raise Stop('access')
-    pos = wait_position(page, path, None)
-    if pos[0] != 1:
-        raise Stop('start')
+    pos = first_page(page, path, wait_position(page, path, None), report)
     seen, size, stride = set(), 0, None
     for _ in range(LIMIT):
         current, total = pos
@@ -147,7 +199,10 @@ def run(req, emit):
             page = ctx.new_page()
             page.set_default_timeout(7000)
             try:
-                capture(page, sid, pid, emit)
+                def report(current, total):
+                    emit('rewind', current=current, total=total)
+
+                capture(page, sid, pid, emit, report if req.get('progress') is True else None)
             finally:
                 # 네트워크 응답으로 바뀐 쿠키만 돌려준다. 사용자의 수동 입력값은 FF에서 보호한다.
                 after = [c for c in ctx.cookies() if c['domain'].lstrip('.') in ALLOWED]
@@ -189,7 +244,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             req = json.loads(self.rfile.readline(512001))
             if req.get('op') == 'ping':
-                self.emit('ready')
+                self.emit('ready', version=VERSION, rewind=True)
                 return
             if req.get('op') == 'ocr':
                 size = int(req['size'])
@@ -224,5 +279,5 @@ if __name__ == '__main__':
             raise SystemExit('소켓 경로에 다른 파일이 있습니다.')
         path.unlink()
     with Server(str(path), Handler) as server:
-        print('휴대폰 저장 도우미 준비 완료', flush=True)
+        print('이미지 저장 도우미 v%s 준비 완료' % VERSION, flush=True)
         server.serve_forever()

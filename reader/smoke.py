@@ -157,13 +157,41 @@ def check():
         results.clear()
         capture(page, 1, 2, emit)
         assert [x[0] for x in results] == [1,3]
-        html = SAMPLE.replace('중에서 1페이지', '중에서 2페이지')
-        try:
-            capture(page, 1, 2, emit)
-        except Stop as exc:
-            assert str(exc) == 'start'
-        else:
-            raise AssertionError('중간 쪽 시작 감지 실패')
+        # 카카오 뷰어와 같은 버튼명으로 이어보기와 두 쪽 보기의 시작을 재현한다.
+        resumed = SAMPLE.replace('중에서 1페이지', '중에서 2페이지')
+        back = """<button style="left:8px;right:auto" aria-label="처음으로"
+          onclick="num.innerText='총 2페이지 중에서 1페이지'">처음으로</button>"""
+        html = resumed + back
+        progress=[]
+        results.clear()
+        capture(page, 1, 2, emit, lambda n,t:progress.append((n,t)))
+        assert progress == [(2,2),(1,2)] and [x[0] for x in results] == [1,2]
+        html = SAMPLE.replace('총 2페이지', '총 3페이지').replace('중에서 2페이지','중에서 3페이지')
+        html = html.replace('중에서 1페이지','중에서 3페이지') + """
+          <button style="left:8px;right:auto" aria-label="이전 페이지"
+          onclick="num.innerText='총 3페이지 중에서 '+(--pos)+'페이지'">이전</button>
+          <script>let pos=3</script>"""
+        progress.clear()
+        results.clear()
+        capture(page, 1, 2, emit, lambda n,t:progress.append(n))
+        assert progress == [3,2,1] and [x[0] for x in results] == [1,3]
+        print('이어보기에서 처음으로 이동, 이전 페이지로 한 쪽씩 복귀, 1쪽부터 저장 확인')
+        for html,reason in [
+            (resumed, 'rewind'),
+            (resumed + back.replace('총 2페이지','총 3페이지'), 'counter'),
+            (resumed + back.replace('num.innerText=',"location.href='/content/1/viewer/3/';num.innerText="), 'redirect'),
+            (resumed + '<div role="dialog">대여 확인</div>', 'dialog'),
+            (resumed + back.replace('처음으로','이전 회차'), 'rewind'),
+        ]:
+            results.clear()
+            try:
+                capture(page, 1, 2, emit)
+            except Stop as exc:
+                assert str(exc) == reason, (str(exc),reason)
+            else:
+                raise AssertionError('복귀 실패 감지 누락 '+reason)
+            assert not results
+        print('첫 쪽 미확인·쪽수 변경·회차 변경·대화 상자에서 저장 중단 확인')
         check_phone(browser)
         check_works(browser)
         browser.close()

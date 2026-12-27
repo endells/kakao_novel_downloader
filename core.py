@@ -308,9 +308,10 @@ class Engine:
         self.stop_event.set()
 
     def _background(self, guard, cfg, cookie, only_sid, source="수동"):
+        problems = []
         try:
             self.event(None, '[%s] 작업 시작' % source)
-            self.run(cfg, cookie, only_sid)
+            problems = self.run(cfg, cookie, only_sid)
         except Exception as exc:
             msg = str(exc) if isinstance(exc, Error) else '내부 오류: ' + type(exc).__name__
             self.event(None, '[%s] %s' % (source, msg), 'error')
@@ -318,16 +319,26 @@ class Engine:
                 self.state.update(status='error', message=msg)
         finally:
             with self.lock:
-                if self.state['status'] != 'error':
-                    self.state.update(status='stopped' if self.stop_event.is_set() else 'done',
-                                      message='중지됨' if self.stop_event.is_set() else '이번 실행 종료 — 작품별 상태를 확인하세요.')
-                self.state['finished'] = now()
+                count = self.state['completed']
+                if self.stop_event.is_set():
+                    status, msg, level = 'stopped', '중지됨', 'info'
+                elif self.state['status'] == 'error':
+                    status, msg, level = 'error', '오류 · ' + self.state['message'], 'error'
+                elif problems:
+                    status = 'partial' if count else 'error'
+                    level = 'warning' if count else 'error'
+                    msg = ('일부 완료' if count else '오류') + ' · %d개 작품 확인 필요 · %s' % (len(problems), problems[0])
+                else:
+                    status, level = 'done', 'info'
+                    msg = '처리 완료' if count else '확인 종료 · 새로 저장한 회차 없음'
+                self.state.update(status=status, message=msg, finished=now())
             try:
-                self.event(None, '[%s] 작업 종료: %s · 저장 %s개 (작품별 결과는 로그 확인)' % (source, self.state['status'], self.state['completed']))
+                self.event(None, '[%s] 작업 종료 · 완료 %d건 · %s' % (source, count, msg), level)
             finally:
                 guard.__exit__(None, None, None)
 
     def run(self, cfg, cookie, only_sid=None):
+        problems = []
         cli = self.client_factory(cookie, stop=self.stop_event)
         try:
             with self.connect() as db:
@@ -364,6 +375,7 @@ class Engine:
                         mobile.outcome(sid,reason,'warning')
                         if only_sid is not None:
                             raise
+                        problems.append('%s · %s' % (sid, reason))
             for work in works:
                 if self.stop_event.is_set():
                     break
@@ -388,6 +400,9 @@ class Engine:
                         result = db.execute('SELECT status,message FROM works WHERE sid=?', (sid,)).fetchone()
                     if result:
                         self.event(sid, '작품 점검 결과: %s · %s' % (result['status'], result['message']))
+                        if result['status'] in ('error','unsupported','attention'):
+                            problems.append('%s · %s' % (sid, result['message']))
+            return problems
         finally:
             cli.close()
 

@@ -23,7 +23,7 @@
 @media(max-width:600px){.kn .kn-img-panel,.kn .kn-card{padding:12px}.kn .kn-img-panel .kn-btn{min-height:40px}.kn .kn-quick input{max-width:none}.kn .kn-work-title{overflow-wrap:anywhere}}
 </style>
 <div class="kn">
-  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.3.1</small><h2>카카오소설 다운로더</h2><p>작품별 회차 관리와 오프라인 읽기</p></div>
+  <div class="kn-hero"><small>PERSONAL NOVEL LIBRARY · v0.3.2</small><h2>카카오소설 다운로더</h2><p>작품별 회차 관리와 오프라인 읽기</p></div>
   <div class="kn-nav">
     {% for key,label in [('works','내 작품 / 진행'),('mobile','이미지 보관함'),('add','작품 등록 / 수동'),('copy','시즌별 파일 복사'),('setting','설정 / 스케줄'),('history','이력 / 오류'),('logs','실행 로그')] %}
     <a href="/{{ package_name }}/basic/{{ key }}" class="{{ 'active' if page==key else '' }}">{{ label }}</a>

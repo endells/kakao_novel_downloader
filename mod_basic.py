@@ -144,8 +144,7 @@ class ModuleBasic(PluginModuleBase):
             if command == 'mobile_shelf':
                 return jsonify(ret='success', **self.mobile.shelf())
             if command == 'mobile_ping':
-                self.mobile.ping()
-                return jsonify(ret='success', msg='도우미에 연결되었습니다.')
+                return jsonify(ret='success', msg=self.mobile.ping())
             if command == 'mobile_catalog':
                 return jsonify(ret='success', data=self.mobile.lookup(arg1,self.read_cookie))
             if command == 'work_images':

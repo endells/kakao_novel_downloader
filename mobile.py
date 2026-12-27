@@ -22,7 +22,8 @@ FAILURES = {
     'dialog': '안내 또는 결제 창이 표시되어 중지했습니다. 카카오페이지에서 대여 내역을 확인하세요.',
     'counter': '쪽수 표시를 확인할 수 없거나 순서가 변경됐습니다. 페이지 보기 설정을 확인하세요.',
     'access': '뷰어 접근이 거부되었습니다. 카카오페이지에서 열람 여부를 확인하세요.',
-    'start': '첫 쪽에서 시작하지 않았습니다. 공식 뷰어에서 첫 쪽으로 이동해 주세요.',
+    'start': '구버전 도우미에서 회차가 중간 쪽으로 열렸습니다. NAS에서 이미지 도우미를 v0.3.2 이상으로 다시 빌드하세요.',
+    'rewind': '첫 쪽 자동 이동 실패 · 공식 뷰어에서 처음으로 버튼을 눌러 1쪽을 확인하고 다시 실행하세요.',
     'empty': '빈 화면 또는 로딩 상태가 계속돼 저장하지 않았습니다.',
     'duplicate': '동일한 화면이 반복돼 회차 저장을 중단했습니다.',
     'next': '마지막 쪽 이전에 다음 페이지를 찾을 수 없습니다.',
@@ -207,8 +208,13 @@ class Mobile:
 
     def ping(self):
         with exchange(self.sock, dict(op='ping')) as receive:
-            if receive()[0]['kind'] != 'ready':
+            reply, _ = receive()
+            if reply['kind'] != 'ready':
                 raise Error(BAD)
+            version = reply.get('version')
+            if reply.get('rewind') is True and isinstance(version,str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
+                return '도우미 v%s 연결됨 · 첫 쪽 자동 이동 지원' % version
+            return '구버전 도우미 연결됨 · 첫 쪽 자동 이동을 사용하려면 NAS에서 도우미를 다시 빌드하세요.'
 
     def shelf(self):
         with self.e.connect() as db:
@@ -341,13 +347,34 @@ class Mobile:
         try:
             cookies = [c for c in json.loads(cli.cookie_snapshot()) if c.get('domain','').lstrip('.')
                        in ('kakao.com', 'page.kakao.com', 'bff-page.kakao.com')]
-            req = dict(op='capture', sid=sid, pid=pid, cookies=cookies)
+            req = dict(op='capture', sid=sid, pid=pid, cookies=cookies, progress=True)
+            rewind_from = None
+            rewind_at = None
             archive = tmp / 'pages.cbz'
             with exchange(self.sock, req) as read, zipfile.ZipFile(archive, 'x', zipfile.ZIP_STORED) as z:
                 while True:
                     self.check()
-                    header, raw = read()
+                    try:
+                        header, raw = read()
+                    except Error as exc:
+                        if rewind_at and rewind_at > 1:
+                            raise Error('시작 %d쪽 · 현재 %d/%d쪽 · %s' % (rewind_from,rewind_at,total,exc)) from None
+                        raise
                     kind = header['kind']
+                    if kind == 'rewind':
+                        current, pages = header.get('current'), header.get('total')
+                        if (count or raw or type(current) is not int or type(pages) is not int
+                                or not 1 <= current <= pages <= 300 or total not in (None, pages)
+                                or (rewind_at is not None and current >= rewind_at)):
+                            raise Error(BAD)
+                        if rewind_from is None:
+                            rewind_from = current
+                            self.e.event(sid,'[이미지] 회차 ID %d · %d/%d쪽에서 열림 · 첫 쪽 이동 중' % (pid,current,pages))
+                        rewind_at, total = current, pages
+                        self.progress('%s · 첫 쪽으로 이동 중 · %d / %d쪽' % (ep['title'], current, pages))
+                        if current == 1:
+                            self.e.event(sid,'[이미지] 회차 ID %d · %d쪽에서 1쪽으로 이동 확인' % (pid,rewind_from))
+                        continue
                     if kind == 'cookies':
                         cli.apply_browser_cookies(header['before'], header['after'])
                         continue
@@ -358,7 +385,7 @@ class Mobile:
                     if kind != 'image' or raw[:8] != b'\x89PNG\r\n\x1a\n' or raw[16:24] != struct.pack('>II',1080,1800):
                         raise Error(BAD)
                     current, pages = header['current'], header['total']
-                    if (total not in (None, pages) or not last < current <= pages <= 300
+                    if (rewind_at not in (None, 1) or total not in (None, pages) or not last < current <= pages <= 300
                             or (last == 0 and current != 1) or current-last > 2):
                         raise Error(BAD)
                     size += len(raw)

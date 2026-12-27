@@ -28,11 +28,16 @@ class Fixture(socketserver.StreamRequestHandler):
         cmd=json.loads(self.rfile.readline())
         self.server.requests.append(cmd)
         if cmd['op']=='ping':
-            send('ready')
+            send('ready', **getattr(self.server,'capabilities',{}))
         elif cmd['op']=='ocr':
             self.rfile.read(cmd['size'])
             send('text','서버 접속 없이 읽기'.encode())
         elif cmd['op']=='capture':
+            for n in getattr(self.server,'rewind',[]):
+                send('rewind', current=n, total=3)
+            if getattr(self.server,'failure',None):
+                send('error', code=self.server.failure)
+                return
             for n in self.server.positions:
                 data=b'\x89PNG\r\n\x1a\n'+b'\0'*8+struct.pack('>II',1080,1800)+bytes([n])
                 send('image',data,current=n,total=3)
@@ -338,6 +343,69 @@ class StoreTests(unittest.TestCase):
         work=self.e.snapshot()['works']
         self.m.annotate(work)
         self.assertEqual('warning',work[0]['image_result']['level'])
+
+    def test_helper_capabilities_distinguish_old_version(self):
+        self.assertIn('구버전', self.m.ping())
+        self.server.capabilities = dict(version='0.3.2', rewind=True)
+        self.assertIn('v0.3.2 연결됨 · 첫 쪽 자동 이동 지원',self.m.ping())
+
+    def test_rewind_first_then_save_and_ocr_only_once(self):
+        self.server.rewind=[3,2,1]
+        plan = dict(self.plan,first=2,last=2,waitfree=1)
+        self.m.run(self.cli,self.cfg,plan)
+        self.m.run(self.cli,self.cfg,plan)
+        self.assertTrue(self.server.requests[0]['progress'])
+        self.assertEqual(['capture','ocr','ocr'],[r['op'] for r in self.server.requests])
+        self.assertEqual(2,self.m.record(5,2)['screens'])
+        self.assertTrue(self.m.record(5,2)['ocr_saved'])
+        self.assertEqual([],self.cli.ticket_calls)
+        self.assertIn('3쪽에서 1쪽으로 이동 확인', str(self.e.snapshot()['logs']))
+
+    def test_rewind_failure_is_error_in_run_all_and_retries_without_ticket(self):
+        self.e.register(5,2,2,True)
+        self.m.save_plan(dict(self.plan,first=2,last=2,waitfree=1))
+        self.server.rewind=[3,2]
+        self.server.failure='rewind'
+        self.e.start(dict(self.cfg,_work_images=self.m),SECRET)
+        self.e.thread.join(5)
+        snap = self.e.snapshot()
+        self.assertEqual('error',snap['state']['status'])
+        self.assertEqual('error',snap['logs'][0]['level'])
+        self.assertIn('현재 2/3쪽',snap['logs'][0]['message'])
+        self.assertNotIn('done',snap['logs'][0]['message'])
+        self.assertEqual(0,snap['state']['completed'])
+        self.assertIsNone(self.m.record(5,2))
+        self.assertFalse(list(self.root.rglob('.part-*')))
+        self.server.rewind=[3,1]
+        self.server.failure=None
+        self.e.start(dict(self.cfg,_mobile_schedule=self.m),SECRET)
+        self.e.thread.join(5)
+        self.assertEqual('done',self.e.state['status'])
+        self.assertEqual(1,self.e.state['completed'])
+        self.assertFalse(self.cli.ticket_calls)
+
+    def test_mixed_results_distinguish_partial_failure(self):
+        for sid in (5,6):
+            self.e.analyze(sid,SECRET)
+            self.e.register(sid,2,2,False)
+            self.m.save_plan(dict(self.plan,sid=sid,first=2,last=2))
+        with patch.object(self.m,'ping',side_effect=[Error('연결 끊김'),None]):
+            self.e.start(dict(self.cfg,_mobile_schedule=self.m),SECRET)
+            self.e.thread.join(5)
+        self.assertEqual('partial',self.e.state['status'])
+        self.assertEqual(1,self.e.state['completed'])
+        self.assertIn('일부 완료',self.e.snapshot()['logs'][0]['message'])
+        self.assertIsNone(self.m.record(5,2))
+        self.assertTrue(self.m.record(6,2))
+
+    def test_rewind_missing_first_or_wrong_direction_never_saved(self):
+        for frames in ([3,2],[2,3],[3,3],[0],[4]):
+            self.server.rewind=frames
+            with self.assertRaises(Error):
+                self.m.run(self.cli,self.cfg,dict(self.plan,first=2,last=2))
+            self.assertIsNone(self.m.record(5,2))
+        self.assertFalse(self.cli.ticket_calls)
+        self.assertFalse(list(self.root.rglob('*.png')))
 
     def test_inaccessible_worker_does_not_mark_complete(self):
         self.m.sock=self.root/'none'

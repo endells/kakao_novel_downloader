@@ -14,127 +14,106 @@ button{position:fixed;bottom:10px;right:4px}small{position:absolute;bottom:28px}
 </html>"""
 
 
-def check_phone(browser):
+def check_ui(browser, png):
     import json
     from pathlib import Path
     from urllib.parse import parse_qs
-    screen = Path('/app/mobile.html')
-    if not screen.is_file():
+    eps=[dict(pid=200+i,title='시즌5 '+str(326+i)+'화 테스트',number=1435+i,access='rented') for i in range(3)]
+    book=dict(sid=101,title='긴 제목을 가진 시험 작품',episodes=eps)
+    row=dict(sid=101,pid=201,series=book['title'],number=1436,title=eps[1]['title'],screens=2,
+             saved='2026-12-27T00:00:00+09:00',ocr_saved='ok')
+    item=dict(sid=101,title=book['title'],first=201,last=202,enabled=1,waitfree=1,ocr=1,total=2,
+              saved=0,converted=0,start=eps[1],end=eps[2],upcoming=eps[1],recent=None,
+              level='warning',message='시즌5 327화 · 회차 ID 201 · 마지막 확인 3/4쪽 · 임시 2장')
+    pages={key:Path('/app/'+key+'.html') for key in ('mobile','works')}
+    if not all(path.is_file() for path in pages.values()):
         return
-    html = screen.read_text()
-    p=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
-    p.set_default_timeout(5000)
-    failures,actions=[],[]
+    p=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,color_scheme='dark')
+    p.set_default_timeout(6000)
+    failures,actions,previews,plans=[],[],[],[]
     p.on('pageerror',lambda e:failures.append(str(e)))
+    p.on('dialog',lambda d:d.accept())
+
     def serve(route):
         if route.request.method=='GET':
-            return route.fulfill(body=html,content_type='text/html; charset=utf-8')
+            key='mobile' if '/mobile' in route.request.url else 'works'
+            return route.fulfill(body=pages[key].read_text(),content_type='text/html; charset=utf-8')
         args=parse_qs(route.request.post_data)
         cmd=args['command'][0]
         actions.append(cmd)
         data={'ret':'success','msg':'확인 완료'}
-        if cmd=='status':
-            data['state']=dict(active=False,message='준비')
-        elif cmd=='mobile_shelf':
-            data.update(images=[dict(sid=101,pid=201,series='임시 작품',number=1,title='처음',screens=2,
-                           saved='2026-12-27T00:00:00+09:00',ocr_saved='ok')],texts=[],plans=[])
-        elif cmd=='mobile_catalog':
-            data.update(data=dict(sid=101,title='임시 작품',selected_pid=201,episodes=[
-                dict(pid=200,title='시작',number=1,access='free'),dict(pid=201,title='다음',number=2,access='owned')]))
-        elif cmd in ('mobile_file','mobile_combine'):
-            assert args['csrf_token']==['fixture']
-            return route.fulfill(body='저장 완료',content_type='application/octet-stream',
-                                 headers={'Content-Disposition':'attachment; filename=offline.txt'})
-        return route.fulfill(body=json.dumps(data),content_type='application/json')
-    p.route('**/*',serve)
-    p.goto('http://example.test/')
-    p.get_by_text('처음',exact=True).wait_for()
-    assert p.evaluate('document.documentElement.scrollWidth<=window.innerWidth')
-    with p.expect_download() as attachment:
-        p.get_by_text('TXT 받기',exact=True).click()
-    assert attachment.value.path().read_text()=='저장 완료'
-    p.get_by_label('합본',exact=True).check()
-    with p.expect_download() as attachment:
-        p.locator('#mb-combine').click()
-    assert attachment.value.path().read_text()=='저장 완료'
-    p.locator('#mb-url').fill('https://page.kakao.com/content/101/viewer/201/')
-    p.locator('#mb-analyze').click()
-    p.locator('#mb-first').wait_for()
-    assert p.locator('#mb-first').input_value()==p.locator('#mb-last').input_value()=='201'
-    p.locator('#mb-url').fill('201')
-    p.locator('#mb-analyze').click()
-    p.locator('#mb-range').wait_for()
-    assert p.locator('#mb-first').input_value()==p.locator('#mb-last').input_value()=='201'
-    assert actions.count('visit')==1 and 'mobile_run' not in actions
-    assert not failures, failures
-    print('휴대폰 너비에서 개별 TXT·합본 다운로드 및 회차 주소 선택 확인')
-
-
-def check_works(browser):
-    import json
-    from pathlib import Path
-    from urllib.parse import parse_qs
-    screen = Path('/app/works.html')
-    if not screen.is_file():
-        return
-    html = screen.read_text()
-    p=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
-    p.set_default_timeout(8000)
-    errors,actions=[],[]
-    p.on('pageerror',lambda e:errors.append(str(e)))
-    p.on('dialog',lambda dialog:dialog.accept())
-    work=dict(sid=101,title='등록한 작품',completed=0,status='unsupported',waitfree=True,
-              blocked_pid=201,enabled=1,start_pid=200,end_pid=None,message='TXT 보류',
-              image_plan=None,image_count=1,ocr_count=0)
-    def serve(route):
-        if route.request.method=='GET':
-            return route.fulfill(body=html,content_type='text/html; charset=utf-8')
-        args=parse_qs(route.request.post_data)
-        cmd=args['command'][0]
-        actions.append((cmd,args))
-        data={'ret':'success','msg':'테스트 확인'}
-        if cmd=='status':
-            data.update(state=dict(active=False,message='준비',completed=0),scheduled=True,logs=[],works=[work])
+        if cmd=='mobile_shelf':
+            data.update(images=[row,dict(row,sid=102,series='다른 작품')])
+        elif cmd=='image_preview':
+            previews.append([args['arg'+str(i)][0] for i in (1,2,3)])
+            return route.fulfill(body=png,content_type='image/png')
+        elif cmd=='image_status':
+            data.update(items=[item],state=dict(active=False),legacy=[],interval=30,scheduled=True)
         elif cmd=='work_images':
-            data.update(episodes=[dict(pid=200,title='시작',number=1,access='free'),
-                                  dict(pid=201,title='중단',number=2,access='rented')],
-                        images=[dict(pid=200,title='시작',folder='/books/1',screens=3,saved='2026-12-12T02:03:04+09:00')])
+            data.update(**book)
         elif cmd=='mobile_plan':
-            work['image_plan']=json.loads(args['arg1'][0])
-        return route.fulfill(body=json.dumps(data),content_type='application/json')
+            plan=json.loads(args['arg1'][0])
+            plans.append(plan)
+            item.update(plan)
+        elif cmd=='mobile_ping':
+            data.update(msg='도우미 v0.4.0 연결됨')
+        elif cmd=='mobile_catalog':
+            data.update(data=dict(book,selected_pid=201))
+        elif cmd not in ('visit','image_run'):
+            failures.append(cmd)
+        route.fulfill(content_type='application/json',body=json.dumps(data))
+
+    def btn(label):
+        return p.get_by_role('button',name=label,exact=True)
+
+    def fits():
+        assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),p.locator('body').inner_text()
+        assert not failures,failures
+        assert all(t not in p.locator('body').inner_text() for t in ('합본','TXT 받기','EPUB','TXT 범위 변경'))
+
     p.route('**/*',serve)
-    p.goto('http://example.test/')
-    def btn(text):
-        return p.get_by_role('button',name=text,exact=True)
-    btn('이미지 저장 / OCR').click()
-    first=p.get_by_label('시작 회차')
-    last=p.get_by_label('종료 회차')
-    first.wait_for()
-    assert first.input_value()==last.input_value()=='201'
-    assert p.evaluate('document.documentElement.scrollWidth<=window.innerWidth')
-    p.get_by_placeholder('회차 ID로 한 회차 선택').fill('200')
-    btn('한 회차 선택').click()
-    assert first.input_value()==last.input_value()=='200'
-    btn('OCR → TXT').click()
-    p.wait_for_function("document.querySelector('.kn-img-panel .kn-result').textContent.includes('테스트 확인')")
-    assert first.input_value()=='200'
-    assert any(k=='mobile_ocr' and a['arg2'][0]=='200' for k,a in actions)
-    btn('중단 회차 선택').click()
-    p.get_by_label('선택한 회차의 이미지 저장이 허용됨을 확인했습니다.').check()
-    with p.expect_request(lambda req: 'command=mobile_run' in (req.post_data or '')) as issued:
-        btn('선택 범위 지금 저장').click()
-    plan=json.loads(parse_qs(issued.value.post_data)['arg1'][0])
-    assert plan['first']==plan['last']=='201' and plan['ocr'] and plan['allow']
-    assert plan['waitfree'] is False
-    p.get_by_label('이미지 저장 시 기다무 사용').check()
-    btn('이미지 자동 저장 설정').click()
-    btn('이미지 지금 실행').wait_for()
-    assert work['image_plan']['waitfree'] is True
-    btn('이미지 저장 / OCR').click()
-    assert p.get_by_label('이미지 저장 시 기다무 사용').is_checked()
-    assert not any(k in ('run','recover','mobile_catalog') for k,a in actions)
-    assert not errors,errors
-    print('내 작품에서 중단 회차 선택, 로컬 OCR, 저장 범위와 이미지 설정 확인')
+    p.goto('https://ff.test/basic/mobile?sid=101')
+    btn('미리보기').wait_for()
+    assert p.locator('#mb-count').inner_text()=='1회차'
+    btn('미리보기').click()
+    p.wait_for_function('document.querySelector("#mb-list img")?.naturalWidth===1080')
+    btn('마지막 화면').click()
+    btn('첫 화면').wait_for()
+    assert previews==[['101','201','1'],['101','201','2']],previews
+    fits()
+    btn('닫기').click()
+    p.locator('#mb-search').fill('다른 작품')
+    assert not p.locator('#mb-list article').count()
+    p.goto('https://ff.test/basic/works')
+    btn('다시 시도').wait_for()
+    btn('도우미 v0.4.0 연결됨').wait_for()
+    assert '임시 2장' in p.locator('#im-list').inner_text()
+    fits()
+    btn('다시 시도').click()
+    p.wait_for_function('!document.querySelector("#im-list button").disabled')
+    assert 'image_run' in actions and not plans
+    btn('설정').click()
+    btn('최신 회차까지').wait_for()
+    assert btn('직접 선택').get_attribute('aria-pressed')=='true'
+    btn('최신 회차까지').click()
+    p.locator('#im-allow').check()
+    fits()
+    btn('설정 저장').click()
+    p.locator('#im-list').get_by_text('1436번 → 최신 회차까지').wait_for()
+    assert plans==[dict(sid=101,first=201,last=0,ocr=True,enabled=True,waitfree=True,allow=True)],plans
+    btn('＋ 작품 추가').click()
+    p.locator('#im-url').fill('201')
+    btn('조회').click()
+    btn('한 회차').wait_for()
+    assert btn('한 회차').get_attribute('aria-pressed')=='true'
+    btn('시작 회차 선택').click()
+    p.locator('#im-search').fill('328화')
+    p.locator('#im-options .kn-choice').click()
+    assert '328화' in p.locator('#im-first').inner_text()
+    assert '1회차 선택' in p.locator('#im-summary').inner_text()
+    fits()
+    p.close()
+    print('휴대폰 390px · 이미지 보관함 첫/끝 미리보기, 오류 재시도, 최신 회차 설정, 회차 검색 확인')
 
 
 def check():
@@ -157,6 +136,24 @@ def check():
         results.clear()
         capture(page, 1, 2, emit)
         assert [x[0] for x in results] == [1,3]
+        # 마지막 본문을 넘겨도 쪽수가 그대로인 짝수 분량 두 쪽 보기.
+        html = SAMPLE.replace('총 2페이지', '총 4페이지').replace('중에서 2페이지','중에서 3페이지')
+        html = html.replace('onclick="txt.textContent=',"""onclick="if(this.dataset.turned){
+          this.disabled=true;const home=document.createElement('button');home.textContent='작품홈 가기';
+          document.body.append(home);return;}this.dataset.turned='1';txt.textContent=""")
+        results.clear()
+        assert capture(page,1,2,emit) is True
+        assert [x[0] for x in results] == [1,3]
+        sample_png=results[0][1]
+        html=html.replace('총 4페이지','총 6페이지')
+        results.clear()
+        try:
+            capture(page,1,2,emit)
+        except Stop as exc:
+            assert str(exc)=='early_end' and exc.details['current']==3,(str(exc),exc.details)
+        else:
+            raise AssertionError('끝나기 전 안내 화면을 완료로 오인')
+        print('마지막 두 쪽을 한 번만 저장하고, 이른 종료 화면은 거부함')
         # 카카오 뷰어와 같은 버튼명으로 이어보기와 두 쪽 보기의 시작을 재현한다.
         resumed = SAMPLE.replace('중에서 1페이지', '중에서 2페이지')
         back = """<button style="left:8px;right:auto" aria-label="처음으로"
@@ -192,8 +189,7 @@ def check():
                 raise AssertionError('복귀 실패 감지 누락 '+reason)
             assert not results
         print('첫 쪽 미확인·쪽수 변경·회차 변경·대화 상자에서 저장 중단 확인')
-        check_phone(browser)
-        check_works(browser)
+        check_ui(browser,sample_png)
         browser.close()
         print('두 쪽씩 이동, 첫 쪽 검사 확인')
 

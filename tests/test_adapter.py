@@ -174,10 +174,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(before, self.call('logs').get_json()['rows'])
 
     def test_all_templates_render_and_script_parses(self):
-        for page in ('works','add','mobile','copy','setting','history','logs'):
+        for page in ('works','legacy','add','mobile','copy','setting','history','logs'):
             with self.app.test_request_context('/'):
                 output=self.mod.process_menu(page,request)
             self.assertIn('카카오소설 다운로더',output)
+            if page in ('works','mobile'):
+                for label in ('합본','TXT 받기','EPUB','mobile_file','mobile_ocr','work_ocr'):
+                    self.assertNotIn(label,output)
+            if page=='legacy':
+                self.assertIn('기존 방식 전체 실행',output)
+                self.assertNotIn('im-settings',output)
             script=re.search(r'<script>(.*?)</script>',output,re.S)[1]
             path=Path(self.tmp.name)/('test-'+page+'.js')
             path.write_text(script,encoding='utf-8')

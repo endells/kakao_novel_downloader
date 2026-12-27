@@ -15,7 +15,7 @@ from PIL import Image, ImageOps, ImageStat
 from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
 
 COUNT = re.compile(r'총\s*([\d,]+)\s*페이지\s*중(?:에서)?\s*([\d,]+)\s*페이지')
-VERSION = '0.3.2'
+VERSION = '0.4.0'
 LIMIT = 300
 MAX_BYTES = 160 * 1024 * 1024
 ALLOWED = {'kakao.com', 'page.kakao.com', 'bff-page.kakao.com'}
@@ -149,36 +149,86 @@ def grab(page, path, pos):
     raise Stop('empty')
 
 
+def end_card(page):
+    # 마지막 안내 화면에 있는 '다음'은 다른 회차로 이동한다. 절대 누르지 않는다.
+    home = page.get_by_role('button', name='작품홈 가기', exact=True)
+    nxt = page.get_by_role('button', name='다음 페이지', exact=True)
+    return (home.count() == 1 and home.is_visible() and nxt.count() == 1
+            and nxt.is_visible() and not nxt.is_enabled())
+
+
+def advance(page, path, previous, stride):
+    current, total = previous
+    button = page.get_by_role('button', name='다음 페이지', exact=True)
+    if button.count() != 1 or not button.is_enabled():
+        raise Stop('next')
+    if position(page, path) != previous:
+        raise Stop('counter')
+    button.click(timeout=5000)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        pos = position(page, path)
+        if pos and (pos != previous or end_card(page)):
+            page.wait_for_timeout(350)
+            if position(page, path) != pos:
+                continue
+            if pos[1] != total:
+                raise Stop('total_changed')
+            if end_card(page):
+                # 두 쪽씩 진행한 짝수 길이 회차에서는 마지막 본문과 안내 화면의
+                # 표시가 모두 (총쪽수-1)이다. 이미 저장한 두 쪽을 다시 찍지 않는다.
+                if stride == 2 and current + 1 == total and pos[0] in (current, total):
+                    return None
+                raise Stop('early_end')
+            step = pos[0] - current
+            if step not in (1,2) or (stride and step != min(stride,total-current)):
+                raise Stop('sequence')
+            return pos
+        page.wait_for_timeout(180)
+    raise Stop('stalled')
+
+
 def capture(page, sid, pid, emit, report=None):
     path = '/content/%d/viewer/%d' % (sid, pid)
     response = page.goto('https://page.kakao.com' + path + '/', wait_until='domcontentloaded', timeout=30000)
     if not response or not response.ok:
         raise Stop('access')
-    pos = first_page(page, path, wait_position(page, path, None), report)
-    seen, size, stride = set(), 0, None
-    for _ in range(LIMIT):
-        current, total = pos
-        png, stamp = grab(page, path, pos)
-        if stamp in seen:
-            raise Stop('duplicate')
-        seen.add(stamp)
-        size += len(png)
-        if size > MAX_BYTES or len(png) > 10 * 1024 * 1024:
-            raise Stop('large')
-        emit('image', png, current=current, total=total)
-        if current == total:
-            break
-        button = page.get_by_role('button', name='다음 페이지', exact=True)
-        if button.count() != 1 or not button.is_enabled():
-            raise Stop('next')
-        button.click(timeout=5000)
-        pos = wait_position(page, path, pos)
-        step = pos[0] - current
-        stride = stride or step
-        if pos[1] != total or step not in (1, 2) or step != min(stride, total-current):
-            raise Stop('counter')
-    else:
+    stage, pos = 'open', None
+    try:
+        pos = wait_position(page, path, None)
+        stage = 'first'
+        pos = first_page(page, path, pos, report)
+        seen, size, stride = set(), 0, None
+        for _ in range(LIMIT):
+            stage = 'capture'
+            current, total = pos
+            if end_card(page):
+                raise Stop('early_end')
+            png, stamp = grab(page, path, pos)
+            if position(page, path) != pos or end_card(page):
+                raise Stop('counter')
+            if stamp in seen:
+                raise Stop('duplicate')
+            seen.add(stamp)
+            size += len(png)
+            if size > MAX_BYTES or len(png) > 10 * 1024 * 1024:
+                raise Stop('large')
+            emit('image', png, current=current, total=total)
+            if current == total:
+                return False
+            stage = 'turn'
+            after = advance(page, path, pos, stride)
+            if after is None:
+                return True
+            stride = stride or after[0] - current
+            pos = after
         raise Stop('large')
+    except (Stop, BrowserTimeout) as exc:
+        fail = exc if isinstance(exc, Stop) else Stop('timeout')
+        fail.details = dict(stage=stage)
+        if pos:
+            fail.details.update(current=pos[0], total=pos[1])
+        raise fail from None
 
 
 def run(req, emit):
@@ -202,7 +252,7 @@ def run(req, emit):
                 def report(current, total):
                     emit('rewind', current=current, total=total)
 
-                capture(page, sid, pid, emit, report if req.get('progress') is True else None)
+                return capture(page, sid, pid, emit, report if req.get('progress') is True else None)
             finally:
                 # 네트워크 응답으로 바뀐 쿠키만 돌려준다. 사용자의 수동 입력값은 FF에서 보호한다.
                 after = [c for c in ctx.cookies() if c['domain'].lstrip('.') in ALLOWED]
@@ -244,7 +294,7 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             req = json.loads(self.rfile.readline(512001))
             if req.get('op') == 'ping':
-                self.emit('ready', version=VERSION, rewind=True)
+                self.emit('ready', version=VERSION, rewind=True, final_spread=True)
                 return
             if req.get('op') == 'ocr':
                 size = int(req['size'])
@@ -254,12 +304,12 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             if req.get('op') != 'capture':
                 raise Stop('invalid')
-            run(req, self.emit)
-            self.emit('done')
+            final_spread = run(req, self.emit)
+            self.emit('done', final_spread=final_spread)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Stop as exc:
-            self.emit('error', code=str(exc))
+            self.emit('error', code=str(exc), **getattr(exc, 'details', {}))
         except BrowserTimeout:
             self.emit('error', code='timeout')
         except Exception:

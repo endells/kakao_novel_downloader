@@ -1,58 +1,10 @@
-<style>
-.kn .mb-row{border-top:1px solid #8884;padding:13px 0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px}
-.kn .mb-row>div:first-child{flex:1 1 270px;overflow-wrap:anywhere}
-.kn .mb-row small{display:block;opacity:.75}
-.kn .mb-row .kn-btn,.kn .mb-bar .kn-btn{min-height:42px;margin:0}
-.kn .mb-list{margin-top:12px}
-.kn .mb-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.kn .mb-head h4{margin:0;font-size:19px;font-weight:bold}
-.kn .mb-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.kn .mb-bar input[type=text]{flex:1 1 180px;min-width:0}
-.kn #mb-running{background:#8881;padding:12px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
-.kn #mb-range select{min-width:0;max-width:100%}
-.kn details summary{cursor:pointer}
-@media(max-width:600px){
- .kn .kn-hero{padding:16px}.kn .kn-hero h2{font-size:21px}.kn .kn-card{padding:13px}
- .kn .kn-nav{flex-wrap:nowrap;overflow:auto}.kn .kn-nav a{flex:none;padding:7px 9px}
- .kn .mb-row>.kn-actions{width:100%}.kn .mb-row .kn-btn{flex:auto}
- .kn .mb-bar input[type=text]{font-size:16px}.kn .kn-grid{grid-template-columns:1fr}
-}
-</style>
-<section class="kn-card">
-  <div class="mb-head"><h4>NAS 저장 파일</h4><span id="mb-count" class="kn-pill"></span></div>
-  <p class="kn-help">인터넷이 끊기기 전에 휴대폰에 저장하세요. TXT는 문서 앱에서, CBZ는 만화 뷰어에서 열 수 있습니다. CBZ의 확장자를 ZIP으로 바꾸면 PNG를 꺼낼 수 있습니다.</p>
-  <div class="mb-bar"><input id="mb-search" type="text" placeholder="작품명, 회차, 작품 번호 검색" aria-label="보관함 검색">
-    <button class="kn-btn" id="mb-refresh">목록 갱신</button></div>
-  <div class="mb-bar" id="mb-running" role="status"><span id="mb-status"></span><button class="kn-btn" id="mb-stop">중지</button></div>
-  <div class="mb-bar" style="margin-top:10px"><button id="mb-combine" class="kn-btn primary" disabled>선택한 회차 TXT 합본 받기</button>
-    <button class="kn-btn" id="mb-clear" hidden>선택 해제</button></div>
-  <div id="mb-files" class="mb-list"></div>
-  <button id="mb-more" class="kn-btn" hidden>30개 더 보기</button>
-</section>
-<section class="kn-card">
-  <div class="mb-head"><h4>회차 저장</h4><button class="kn-btn" id="mb-ping">도우미 연결 확인</button></div>
-  <div class="mb-bar"><input type="text" id="mb-url" placeholder="작품 번호 · 기존 회차 ID · 전체 주소" aria-label="작품 주소">
-    <button class="kn-btn primary" id="mb-analyze">회차 조회</button></div>
-  <p id="mb-info" class="kn-help">이미 조회한 작품은 회차 ID만 입력해도 됩니다. 처음 보는 회차는 전체 뷰어 주소를 붙여 넣으세요. 저장한 회차는 건너뜁니다.</p>
-  <div id="mb-range" hidden>
-    <div class="kn-grid"><div><label for="mb-first">시작 회차</label><select id="mb-first"></select></div>
-      <div><label for="mb-last">종료 회차</label><select id="mb-last"></select></div></div>
-    <p id="mb-summary" class="kn-help"></p>
-    <label><input type="checkbox" id="mb-ocr" checked> PNG와 CBZ를 저장한 뒤 한글 OCR로 TXT 만들기</label>
-    <p class="kn-help">OCR에서 오탈자나 줄바꿈 오류가 생길 수 있습니다. 나중에 원본 CBZ만으로 다시 판독할 수 있습니다.</p>
-    <label><input type="checkbox" id="mb-waitfree"> 이미지 저장 시 기다무 사용</label>
-    <p class="kn-help">충전된 기다무를 작품당 한 번 실행할 때 최대 1장 사용합니다. 유료 이용권과 캐시는 쓰지 않습니다.</p>
-    <label><input type="checkbox" id="mb-consent"> 선택한 회차의 이미지 저장이 허용됨을 확인했습니다.</label>
-    <p class="kn-help">카카오페이지 약관과 사용 기간을 지켜 주세요.</p>
-    <div class="mb-bar"><button id="mb-run" class="kn-btn primary">지금 저장</button>
-      <button id="mb-plan" class="kn-btn">자동 확인에 등록</button></div>
-    <p class="kn-help">자동 확인은 설정에서 켭니다. 작품당 한 범위만 예약할 수 있습니다. 예약 중에는 해당 작품의 기존 TXT 자동 실행을 쉬며, 예약을 해제하면 다시 적용됩니다.</p>
+<section>
+  <div class="kn-between kn-toolbar">
+    <strong class="kn-view-title">이미지 보관함 <small id="mb-count"></small></strong>
+    <button class="kn-link" type="button" id="mb-refresh">새로고침</button>
   </div>
-  <div id="mb-plans"></div>
+  <div class="kn-between"><span id="mb-filter"></span><a id="mb-all" class="kn-link" href="/{{ package_name }}/basic/mobile" hidden>전체 작품</a></div>
+  <input id="mb-search" type="search" placeholder="작품명, 회차 제목, 번호 검색" aria-label="보관함 검색">
+  <div id="mb-list" style="margin-top:14px"></div>
+  <button class="kn-btn" id="mb-more" type="button" hidden>더 보기</button>
 </section>
-<details class="kn-card"><summary>NAS 설치 및 오프라인 사용법</summary>
-  <p>첫 쪽 자동 이동은 도우미 v0.3.2부터 지원합니다. 위의 도우미 연결 확인을 누르세요. 구버전이면 <a href="https://github.com/endells/kakao_novel_downloader/blob/feature/mobile-offline/MOBILE.md" target="_blank" rel="noopener noreferrer">도우미 업데이트 안내</a>에 따라 NAS에서 다시 빌드하세요.</p>
-  <p>처음 설치할 때는 저장소의 reader 폴더에서 Docker 도우미를 설치하세요. 연결 폴더는 FF 컨테이너 기준 <code style="overflow-wrap:anywhere">{{ socket_dir }}</code>입니다. 이 폴더에 대응하는 NAS 경로만 도우미에 연결하세요.</p>
-  <p>먼저 한 회차로 점검하세요. 저장이 끝나면 위 목록에서 필요한 파일을 눌러 기기에 내려받으세요. iPhone에서는 파일 앱의 ‘나의 iPhone’에, Android에서는 기기 다운로드 폴더에 저장한 뒤 비행기 모드로 열어 보세요.</p>
-  <p>NAS에 저장된 자료와 로그인 쿠키는 개인적으로 관리하세요. 대여 기간은 파일에 자동 적용되지 않습니다. 만료된 자료는 기기와 NAS에서 직접 정리하세요.</p>
-</details>

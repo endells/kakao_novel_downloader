@@ -20,7 +20,11 @@ from .storage import atomic_bytes, digest, safe_name
 FAILURES = {
     'redirect': '로그인 또는 다른 화면으로 이동했습니다. 카카오페이지에서 로그인과 열람권을 확인하세요.',
     'dialog': '안내 또는 결제 창이 표시되어 중지했습니다. 카카오페이지에서 대여 내역을 확인하세요.',
-    'counter': '쪽수 표시를 확인할 수 없거나 순서가 변경됐습니다. 페이지 보기 설정을 확인하세요.',
+    'counter': '쪽수 표시가 사라지거나 바뀌었습니다. 뷰어의 페이지 보기를 확인하세요.',
+    'early_end': '본문이 끝나기 전에 종료 안내가 나타났습니다. 저장을 보류했습니다.',
+    'total_changed': '전체 쪽수가 달라졌습니다. 뷰어 글자 크기와 페이지 보기를 확인하세요.',
+    'sequence': '페이지 이동 순서가 달라져 저장을 보류했습니다.',
+    'stalled': '다음 화면으로 넘어가지 않았습니다. 뷰어를 확인해 주세요.',
     'access': '뷰어 접근이 거부되었습니다. 카카오페이지에서 열람 여부를 확인하세요.',
     'start': '구버전 도우미에서 회차가 중간 쪽으로 열렸습니다. NAS에서 이미지 도우미를 v0.3.2 이상으로 다시 빌드하세요.',
     'rewind': '첫 쪽 자동 이동 실패 · 공식 뷰어에서 처음으로 버튼을 눌러 1쪽을 확인하고 다시 실행하세요.',
@@ -57,7 +61,13 @@ def exchange(path, request, payload=b''):
                     if len(raw) != size:
                         raise Error(BAD)
                     if meta['kind'] == 'error':
-                        raise Error(FAILURES.get(meta.get('code'), '브라우저 도우미 실행 실패. 설치 상태를 확인하세요.'))
+                        stage = {'open':'뷰어 열기','first':'첫 쪽 이동','capture':'화면 저장',
+                                 'turn':'다음 쪽 이동'}.get(meta.get('stage'))
+                        cur, end = meta.get('current'), meta.get('total')
+                        if stage and type(cur) is int and type(end) is int and 1 <= cur <= end <= 300:
+                            stage += ' %d/%d쪽' % (cur,end)
+                        reason = FAILURES.get(meta.get('code'), '도우미 실행 실패. 설치 상태를 확인하세요.')
+                        raise Error((stage + ' · ' if stage else '') + reason)
                     return meta, raw
                 except (KeyError, TypeError, ValueError, OSError):
                     raise Error('도우미 응답이 끊겼습니다. 컨테이너 상태를 확인하세요.') from None
@@ -98,6 +108,10 @@ class Mobile:
             """)
             if 'waitfree' not in {r[1] for r in db.execute('PRAGMA table_info(mobile_plans)')}:
                 db.execute('ALTER TABLE mobile_plans ADD COLUMN waitfree INTEGER NOT NULL DEFAULT 0')
+
+            # 이전 예약의 자동 실행 여부는 해당 작품의 기존 값을 따른다.
+            if 'enabled' not in {r[1] for r in db.execute('PRAGMA table_info(mobile_plans)')}:
+                db.execute('ALTER TABLE mobile_plans ADD COLUMN enabled INTEGER')
 
     def target(self, value):
         """전체 주소의 작품·회차 쌍, 또는 이미 조회한 회차의 소속을 확인한다."""
@@ -171,7 +185,7 @@ class Mobile:
 
     def details(self, sid, read_cookie=None):
         with self.e.connect() as db:
-            work = db.execute('SELECT * FROM works WHERE sid=?',(sid,)).fetchone()
+            work = db.execute('SELECT sid FROM works WHERE sid=?1 UNION SELECT sid FROM mobile_plans WHERE sid=?1',(sid,)).fetchone()
             if not work:
                 raise Error('내 작품 목록을 새로고침하세요.')
             images = [dict(r) for r in db.execute("""
@@ -181,7 +195,7 @@ class Mobile:
             book = self.lookup('https://page.kakao.com/content/%s/' % sid,read_cookie)
         else:
             book = self.e.cached(sid)
-        return dict(episodes=book['episodes'], images=images)
+        return dict(sid=sid,title=book['title'],episodes=book['episodes'], images=images)
 
     def outcome(self, sid, message, level='info'):
         from .core import now
@@ -213,20 +227,71 @@ class Mobile:
                 raise Error(BAD)
             version = reply.get('version')
             if reply.get('rewind') is True and isinstance(version,str) and re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}', version):
-                return '도우미 v%s 연결됨 · 첫 쪽 자동 이동 지원' % version
+                if reply.get('final_spread') is True:
+                    return '도우미 v%s 연결됨' % version
+                return '도우미 v%s 연결됨 · 첫 쪽 자동 이동 지원 · 마지막 쪽 오류 수정은 v0.4.0으로 업데이트하세요.' % version
             return '구버전 도우미 연결됨 · 첫 쪽 자동 이동을 사용하려면 NAS에서 도우미를 다시 빌드하세요.'
 
     def shelf(self):
         with self.e.connect() as db:
             rows = [dict(r) for r in db.execute("""
-                SELECT sid,pid,number,series,title,saved,screens,ocr_saved,ocr_note
+                SELECT sid,pid,number,series,title,folder,saved,screens,ocr_saved,ocr_note
                 FROM mobile_files ORDER BY saved DESC,number DESC""")]
-            txt = [dict(r) for r in db.execute("""
-                SELECT e.sid,e.pid,e.number,e.title,e.updated AS saved,w.title AS series
-                FROM episodes e LEFT JOIN works w ON e.sid=w.sid
-                WHERE e.status='completed' ORDER BY e.updated DESC,e.number DESC""")]
-            plans = [dict(r) for r in db.execute('SELECT * FROM mobile_plans ORDER BY sid')]
-        return dict(images=rows, texts=txt, plans=plans)
+            plans = [dict(r) for r in db.execute('SELECT sid,first,last,ocr,waitfree FROM mobile_plans ORDER BY sid')]
+        return dict(images=rows, plans=plans)
+
+    def dashboard(self):
+        """이미지 계획만 조회한다. 마지막 저장 시각은 스케줄 점검 시각과 별도로 표시한다."""
+        with self.e.connect() as db:
+            plans = db.execute("""SELECT p.sid,p.first,p.last,p.waitfree,p.ocr,
+                COALESCE(p.enabled,w.enabled,1) AS enabled,w.title,c.data,
+                r.level,r.message,r.updated FROM mobile_plans p
+                LEFT JOIN works w USING(sid) LEFT JOIN catalog c USING(sid)
+                LEFT JOIN image_results r USING(sid) ORDER BY p.sid""").fetchall()
+            legacy = [dict(r) for r in db.execute("""SELECT sid,title,start_pid,end_pid,blocked_pid FROM works
+                WHERE sid NOT IN (SELECT sid FROM mobile_plans) ORDER BY title""")]
+            rows = {}
+            for r in db.execute("""SELECT sid,pid,number,title,saved,screens,ocr_saved,ocr_note
+                    FROM mobile_files WHERE sid IN (SELECT sid FROM mobile_plans)
+                    ORDER BY saved DESC,number DESC"""):
+                rows.setdefault(r['sid'],{})[r['pid']] = dict(r)
+        items = []
+        for row in plans:
+            p = dict(row)
+            book = json.loads(p.pop('data') or '{}')
+            p['title'] = book.get('title') or p['title'] or str(p['sid'])
+            try:
+                eps = self.selection(book,p['first'],p['last'])
+            except (KeyError,Error):
+                eps = []
+            all_saved = rows.get(p['sid'],{})
+            done = [all_saved[e['pid']] for e in eps if e['pid'] in all_saved]
+            todo = next((e for e in eps if e['pid'] not in all_saved or
+                         (p['ocr'] and not all_saved[e['pid']]['ocr_saved'])),None)
+            p.update(total=len(eps), saved=len(done), converted=sum(bool(r['ocr_saved']) for r in done),
+                     recent=max(done, key=lambda r:(r['saved'],r['number']), default=None),
+                     start=eps[0] if eps else None, end=eps[-1] if eps else None, upcoming=todo)
+            items.append(p)
+        with self.e.lock:
+            state = dict(self.e.state,active=self.e.active)
+        return dict(items=items,legacy=legacy,state=state)
+
+    def preview(self, cfg, sid, pid, index):
+        """클라이언트로부터 경로를 받지 않는다. 등록된 회차의 번호가 붙은 화면만 표시한다."""
+        item = self.record(sid,pid)
+        if not item or not 1 <= index <= item['screens']:
+            raise Error('저장된 화면을 찾지 못했습니다.')
+        root = Path(cfg['download_path']).resolve()
+        base = inside(root / 'mobile' / str(sid),root)
+        folder = inside(Path(item['folder']),base)
+        path = inside(folder / ('%04d.png' % index),folder)
+        if folder.resolve().parent != base.resolve() or not path.is_file():
+            raise Error('저장된 이미지가 없습니다. NAS 경로를 확인하세요.')
+        with path.open('rb') as f:
+            raw = f.read(10*1024*1024 + 1)
+        if len(raw)>10*1024*1024 or raw[:8] != b'\x89PNG\r\n\x1a\n' or raw[16:24] != struct.pack('>II',1080,1800):
+            raise Error('저장된 PNG를 확인하세요.')
+        return io.BytesIO(raw)
 
     def record(self, sid, pid):
         with self.e.connect() as db:
@@ -257,56 +322,32 @@ class Mobile:
                                     {'cbz':'.cbz','ocr':'.ocr.txt','txt':'.txt'}[kind])
         return path, name
 
-    def combine(self, cfg, raw):
-        """사용자가 선택한 동일 작품의 회차를 순서대로 검증해 UTF-8로 합친다."""
-        sid = series_id(raw['sid'])
-        ids = raw['items']
-        if not isinstance(ids,list) or not 1 <= len(ids) <= 500:
-            raise Error('한 번에 1~500개 회차를 선택하세요.')
-        indexed = {}
-        for item in ids:
-            pid, kind = int(item['pid']), item['kind']
-            if pid in indexed or kind not in ('ocr','txt'):
-                raise Error('중복 회차 또는 지원하지 않는 형식입니다.')
-            row = self.record(sid,pid) if kind == 'ocr' else self.e.episode_record(sid,pid)
-            if not row:
-                raise Error('회차 이력이 변경되었습니다. 목록을 갱신하세요.')
-            indexed[pid] = (row,kind)
-        with self.e.connect() as db:
-            data = db.execute('SELECT data FROM catalog WHERE sid=?',(sid,)).fetchone()
-        book = json.loads(data[0]) if data else {}
-        numbers = {ep['pid']:ep['number'] for ep in book.get('episodes',[])}
-        rows = sorted(indexed.values(),key=lambda x:(numbers.get(x[0]['pid'],x[0]['number']),x[0]['pid']))
-        out = io.BytesIO()
-        out.write(b'\xef\xbb\xbf')
-        for row, kind in rows:
-            src,_ = self.artifact(cfg, sid, row['pid'], kind)
-            if out.tell()+src.stat().st_size > 24*1024*1024:
-                raise Error('합본이 24MB를 넘습니다. 회차를 나누어 받으세요.')
-            out.write((row['title']+'\n\n').encode('utf-8'))
-            out.write(src.read_text(encoding='utf-8-sig').strip().encode('utf-8'))
-            out.write(b'\n\n\n')
-        out.seek(0)
-        title = short(book.get('title') or sid)
-        return out, '%s_%d개_회차.txt' % (title,len(rows))
-
     def plans(self, raw):
         if raw.get('allow') is not True:
             raise Error('이미지로 저장할 수 있는 회차인지 확인해 주세요.')
         sid = series_id(raw['sid'])
         first, last = int(raw['first']), int(raw['last'] or 0)
         self.selection(self.e.cached(sid), first, last)
-        return dict(sid=sid, first=first, last=last, ocr=int(raw.get('ocr') is True),
+        plan = dict(sid=sid, first=first, last=last, ocr=int(raw.get('ocr') is True),
                     waitfree=int(raw.get('waitfree') is True))
+        if 'enabled' in raw:
+            plan['enabled'] = int(raw['enabled'] is True)
+        return plan
 
     def save_plan(self, plan):
         with self.e.operation(), self.e.connect() as db:
-            db.execute('''INSERT OR REPLACE INTO mobile_plans(sid,first,last,ocr,waitfree)
-                          VALUES(:sid,:first,:last,:ocr,:waitfree)''', dict({'waitfree':0}, **plan))
+            db.execute('''INSERT INTO mobile_plans(sid,first,last,ocr,waitfree,enabled)
+                VALUES(:sid,:first,:last,:ocr,:waitfree,:enabled)
+                ON CONFLICT(sid) DO UPDATE SET first=excluded.first,last=excluded.last,
+                    ocr=excluded.ocr,waitfree=excluded.waitfree,
+                    enabled=COALESCE(excluded.enabled,mobile_plans.enabled)''',
+                dict({'waitfree':0,'enabled':None}, **plan))
 
     def remove_plan(self, sid):
         with self.e.operation(), self.e.connect() as db:
-            db.execute('DELETE FROM mobile_plans WHERE sid=?', (sid,))
+            if db.execute('DELETE FROM mobile_plans WHERE sid=?', (sid,)).rowcount:
+                # 해제만으로 기존 방식의 대여를 자동 재개하지 않는다.
+                db.execute('UPDATE works SET enabled=0 WHERE sid=?',(sid,))
 
     @staticmethod
     def selection(catalog, first, last):
@@ -357,6 +398,11 @@ class Mobile:
                     try:
                         header, raw = read()
                     except Error as exc:
+                        if count:
+                            detail = str(exc)
+                            if last+1 == total and detail == FAILURES['counter']:
+                                detail = '마지막 쪽 확인 실패. 도우미를 v0.4.0으로 업데이트하세요.'
+                            raise Error('마지막 확인 %d/%d쪽 · 임시 %d장 · %s' % (last,total,count,detail)) from None
                         if rewind_at and rewind_at > 1:
                             raise Error('시작 %d쪽 · 현재 %d/%d쪽 · %s' % (rewind_from,rewind_at,total,exc)) from None
                         raise
@@ -379,7 +425,10 @@ class Mobile:
                         cli.apply_browser_cookies(header['before'], header['after'])
                         continue
                     if kind == 'done':
-                        if not count or last != total:
+                        # 1,3,…,N-1 순서와 종료 안내를 모두 확인한 경우에만 짝수 마지막 쪽 인정.
+                        spread = (header.get('final_spread') is True and count > 1
+                                  and last + 1 == total and count * 2 == total)
+                        if not count or (last != total and not spread):
                             raise Error(BAD)
                         break
                     if kind != 'image' or raw[:8] != b'\x89PNG\r\n\x1a\n' or raw[16:24] != struct.pack('>II',1080,1800):
@@ -452,7 +501,7 @@ class Mobile:
 
     def run(self, cli, cfg, plan):
         sid = plan['sid']
-        self.progress('회차별 열람권 확인 중', sid=sid)
+        self.progress('회차별 열람권 확인 중', sid=sid,mode='image',episode='')
         old = self.e.cached(sid)
         catalog = self.e._catalog(cli, sid)
         selected = self.selection(catalog, plan['first'], plan['last'])
@@ -483,7 +532,7 @@ class Mobile:
                 continue
             if count >= cfg['max_per_title']:
                 return '이번 실행 한도에 도달했습니다. 같은 범위로 이어받을 수 있습니다.'
-            self.progress('화면 준비 중', episode=ep['title'])
+            self.progress('화면 준비 중', episode=ep['title'],pid=pid)
             if not existing:
                 if ep['access'] not in ('free', 'owned', 'rented'):
                     prefix = ep['title'] + ' · '
@@ -571,7 +620,7 @@ class Mobile:
             sid = pending_sid if pending_sid is not None else (ocr_only[0] if ocr_only else plan['sid'])
             self.e.stop_event.clear()
             self.progress('도우미 연결 중', status='running', started=now(), finished='',
-                          episode='', completed=0, sid=sid)
+                          episode='', completed=0, sid=sid,mode='image',pid=None)
             self.e.thread = threading.Thread(target=work, daemon=True, name='mobile-reader')
             self.e.thread.start()
         except Exception:

@@ -191,8 +191,10 @@ class Engine:
         with self.operation(), self.connect() as db:
             db.execute('UPDATE works SET enabled=?,updated=? WHERE sid=?', (int(enabled), now(), int(sid)))
 
-    def remove(self, sid):
+    def remove(self, sid, legacy_only=False):
         with self.operation(), self.connect() as db:
+            if legacy_only and db.execute('SELECT 1 FROM mobile_plans WHERE sid=?',(int(sid),)).fetchone():
+                raise Error('이미지 저장으로 이동한 작품입니다. 목록을 새로고침하세요.')
             db.execute('DELETE FROM works WHERE sid=?', (int(sid),))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mobile_plans'").fetchone():
                 db.execute('DELETE FROM mobile_plans WHERE sid=?',(int(sid),))
@@ -262,7 +264,7 @@ class Engine:
             self.stop_event.clear()
             with self.lock:
                 self.state.update(status='running', message='작업 시작', completed=0,
-                                  started=now(), finished='', sid=None, episode='')
+                                  started=now(), finished='', sid=None, episode='', mode='',pid=None)
             self.thread = threading.Thread(target=self._background,
                 args=(guard, dict(cfg), cookie, only_sid, source), name='kakao-novel', daemon=True)
             self.thread.start()
@@ -279,7 +281,7 @@ class Engine:
                 raise Error('먼저 복사 규칙을 저장하세요.')
             self.stop_event.clear()
             with self.lock:
-                self.state.update(status='running', message='기존 TXT 복사 중', sid=rule['sid'],
+                self.state.update(status='running', message='기존 TXT 복사 중', sid=rule['sid'],mode='legacy',
                                   episode='', completed=0, started=now(), finished='')
             def work():
                 try:
@@ -346,22 +348,28 @@ class Engine:
                     "(? IS NULL AND enabled=1 AND status!='unsupported') OR sid=? ORDER BY sid", (only_sid, only_sid))]
             mobile = cfg.get('_mobile_schedule') or cfg.get('_work_images')
             if mobile is not None:
-                scheduled = '_mobile_schedule' in cfg
                 with self.connect() as db:
-                    # 수동 실행은 등록 작품, 예약은 구버전의 별도 이미지 예약까지 포함한다.
-                    plans = [dict(r) for r in db.execute("""
-                        SELECT p.* FROM mobile_plans p LEFT JOIN works w ON w.sid=p.sid
-                        WHERE (?1 IS NOT NULL AND w.sid=?1) OR
-                              (?1 IS NULL AND (w.enabled=1 OR (?2 AND w.sid IS NULL)))
-                        ORDER BY p.sid""",(only_sid,scheduled))]
-                planned = {p['sid'] for p in plans}
+                    # 예약과 수동 실행 모두 한 작품은 한 방식에서만 처리한다.
+                    planned = {r[0] for r in db.execute('SELECT sid FROM mobile_plans')}
+                    plans = [dict(r) for r in db.execute('''SELECT p.* FROM mobile_plans p
+                        LEFT JOIN works w ON w.sid=p.sid
+                        WHERE p.sid=?1 OR (?1 IS NULL AND COALESCE(p.enabled,w.enabled,1)=1)
+                        ORDER BY p.sid''',(only_sid,))]
                 works = [w for w in works if w['sid'] not in planned]
+                if cfg.get('_legacy_only'):
+                    if only_sid in planned:
+                        raise Error('이미지 저장에 등록된 작품입니다. 이미지 저장에서 실행하세요.')
+                    plans = []
+                if cfg.get('_images_only'):
+                    works = []
+                    if only_sid and not plans:
+                        raise Error('이미지 설정이 없습니다. 작품 목록을 갱신하세요.')
                 for plan in plans:
                     if self.stop_event.is_set():
                         break
                     sid = plan['sid']
                     try:
-                        mobile.progress('이미지 저장 준비 중',sid=sid,episode='')
+                        mobile.progress('도우미 연결 확인 중',sid=sid,episode='',mode='image',pid=None)
                         mobile.ping()
                         result = mobile.run(cli,cfg,plan)
                         mobile.outcome(sid,result)
@@ -381,7 +389,7 @@ class Engine:
                     break
                 sid = work['sid']
                 with self.lock:
-                    self.state.update(sid=sid, episode='', message=work['title'] + ' 확인 중')
+                    self.state.update(sid=sid, episode='', mode='legacy', message=work['title'] + ' 확인 중')
                 if cfg.get('_recover_pid') is not None and work['blocked_pid'] != cfg['_recover_pid']:
                     raise Error('회차 상태가 바뀌었습니다. 작품 상태를 다시 확인하세요.')
                 try:

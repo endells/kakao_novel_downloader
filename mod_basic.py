@@ -99,7 +99,7 @@ class ModuleBasic(PluginModuleBase):
                 self.engine.event(None, '[스케줄] 시작 실패: ' + (str(exc) if isinstance(exc, Error) else type(exc).__name__), 'error')
 
     def process_menu(self, sub, req):
-        if sub not in ('works', 'add', 'mobile', 'copy', 'setting', 'history', 'logs'):
+        if sub not in ('works', 'legacy', 'add', 'mobile', 'copy', 'setting', 'history', 'logs'):
             sub = 'works'
         if not session.get('kakao_novel_csrf'):
             session['kakao_novel_csrf'] = secrets.token_urlsafe(32)
@@ -116,7 +116,7 @@ class ModuleBasic(PluginModuleBase):
             if command == 'visit':
                 # 페이지를 실제로 열었을 때 한 번만 확인한다. 4초마다 갱신되는 상태 조회와 분리.
                 if not self.cookie_path.is_file():
-                    return jsonify(ret='success', msg='쿠키 미설정 · 저장해 둔 파일은 받을 수 있습니다.')
+                    return jsonify(ret='success', msg='로그인 쿠키 미설정')
                 with self.engine.connect() as db:
                     row = db.execute('SELECT sid FROM catalog ORDER BY rowid DESC LIMIT 1').fetchone()
                 if not row:
@@ -141,6 +141,10 @@ class ModuleBasic(PluginModuleBase):
                         cli.close()
                     updated = previous != self.read_cookie()
                 return jsonify(ret='success', msg='로그인 조회 성공 · ' + ('쿠키 갱신됨' if updated else '기존 쿠키 유지'))
+            if command == 'image_status':
+                return jsonify(ret='success', **self.mobile.dashboard(),
+                               scheduled=F.scheduler.is_include(self.get_scheduler_name()),
+                               interval=config(self.raw_config())['basic_interval'])
             if command == 'mobile_shelf':
                 return jsonify(ret='success', **self.mobile.shelf())
             if command == 'mobile_ping':
@@ -149,30 +153,19 @@ class ModuleBasic(PluginModuleBase):
                 return jsonify(ret='success', data=self.mobile.lookup(arg1,self.read_cookie))
             if command == 'work_images':
                 return jsonify(ret='success', **self.mobile.details(series_id(arg1), self.read_cookie if arg2=='refresh' else None))
-            if command == 'work_ocr':
-                self.mobile.start(config(self.raw_config()), pending_sid=series_id(arg1))
-                return jsonify(ret='success',msg='저장된 회차 중 미변환 이미지만 OCR로 처리합니다.')
             if command in ('mobile_run', 'mobile_plan'):
                 plan = self.mobile.plans(json.loads(arg1 or '{}'))
                 if command == 'mobile_plan':
                     self.mobile.save_plan(plan)
-                    return jsonify(ret='success', msg='이미지 저장 설정을 적용했습니다. 자동 확인은 작품과 전체 스케줄이 모두 켜져 있을 때 실행됩니다.')
+                    return jsonify(ret='success', msg='이미지 설정을 저장했습니다.')
                 self.mobile.start(config(self.raw_config()), self.read_cookie, plan)
                 return jsonify(ret='success', msg='회차별 열람권 확인과 화면 저장을 시작합니다.')
             if command == 'mobile_cancel':
                 self.mobile.remove_plan(int(arg1))
-                return jsonify(ret='success', msg='이미지 예약을 해제했습니다. 기존 TXT 설정이 적용됩니다.')
-            if command == 'mobile_ocr':
-                self.mobile.start(config(self.raw_config()), ocr_only=(int(arg1), int(arg2)))
-                return jsonify(ret='success', msg='저장된 화면을 한글로 판독합니다. 카카오에 접속하지 않습니다.')
-            if command in ('mobile_file','mobile_combine'):
-                cfg = config(self.raw_config())
-                if command == 'mobile_combine':
-                    path, name = self.mobile.combine(cfg,json.loads(arg1 or '{}'))
-                else:
-                    path, name = self.mobile.artifact(cfg, int(arg1), int(arg2), arg3)
-                response = send_file(path, mimetype='application/octet-stream', as_attachment=True,
-                                     download_name=name, conditional=False, etag=False)
+                return jsonify(ret='success', msg='등록을 해제했습니다. 저장된 이미지와 이력은 유지됩니다.')
+            if command == 'image_preview':
+                data = self.mobile.preview(config(self.raw_config()),int(arg1),int(arg2),int(arg3))
+                response = send_file(data, mimetype='image/png', conditional=False, etag=False)
                 response.headers['Cache-Control'] = 'private, no-store'
                 response.headers['X-Content-Type-Options'] = 'nosniff'
                 return response
@@ -238,22 +231,25 @@ class ModuleBasic(PluginModuleBase):
                 return jsonify(ret='success', data=self.engine.cached(int(arg1)))
             if command == 'register':
                 raw = json.loads(arg1 or '{}')
+                with self.engine.connect() as db:
+                    if db.execute('SELECT 1 FROM mobile_plans WHERE sid=?',(int(raw['sid']),)).fetchone():
+                        raise Error('이미지 저장에 등록된 작품입니다. 먼저 이미지 설정에서 등록을 해제하세요.')
                 self.engine.register(int(raw['sid']), int(raw['start_pid']), raw.get('end_pid'),
                                      raw.get('waitfree') is True)
-                return jsonify(ret='success', msg='작품을 저장했습니다. 내 작품에서 실행하세요.')
+                return jsonify(ret='success', msg='작품을 저장했습니다. 기존 방식에서 실행하세요.')
             if command == 'recover':
                 sid, pid = int(arg1), int(arg2)
                 if sid <= 0 or pid <= 0:
                     raise Error('작품 및 회차 번호를 확인하세요.')
                 cfg = config(self.raw_config())
-                cfg['_recover_pid'] = pid
+                cfg.update(_recover_pid=pid,_work_images=self.mobile,_legacy_only=True)
                 self.engine.start(cfg, self.read_cookie(), sid, source='회차 복구')
                 return jsonify(ret='success', msg='새 이용권 없이 중단된 회차만 다시 확인합니다.')
-            if command == 'run':
+            if command in ('run','image_run'):
                 cfg = config(self.raw_config())
-                cfg['_work_images'] = self.mobile
+                cfg.update(_work_images=self.mobile,_legacy_only=command=='run',_images_only=command=='image_run')
                 self.engine.start(cfg, self.read_cookie(), int(arg1) if arg1 else None)
-                return jsonify(ret='success', msg='다운로드를 시작했습니다.')
+                return jsonify(ret='success', msg='작업을 시작했습니다.')
             if command == 'stop':
                 self.engine.stop()
                 return jsonify(ret='success', msg='중지를 요청했습니다. 진행 중인 네트워크 응답을 기다릴 수 있습니다.')
@@ -261,7 +257,7 @@ class ModuleBasic(PluginModuleBase):
                 self.engine.toggle(int(arg1), arg2 == '1')
                 return jsonify(ret='success', msg='자동 처리 대상 설정을 변경했습니다.')
             if command == 'remove':
-                self.engine.remove(int(arg1))
+                self.engine.remove(int(arg1),legacy_only=True)
                 return jsonify(ret='success', msg='작품 목록에서 해제했습니다. 파일과 이력은 유지됩니다.')
             if command == 'acknowledge':
                 self.engine.acknowledge(int(arg1), int(arg2))

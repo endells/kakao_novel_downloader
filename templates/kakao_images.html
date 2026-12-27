@@ -1,0 +1,49 @@
+<div id="im-main">
+  <div class="kn-between kn-toolbar"><div class="kn-view-title">이미지 저장</div>
+    <button type="button" class="kn-btn" id="im-add">＋ 작품 추가</button>
+  </div>
+  <div class="kn-between kn-help"><span id="im-schedule"></span><button id="im-ping" class="kn-link" type="button">도우미 확인</button></div>
+  <div id="im-health" class="kn-alert" hidden></div>
+  <div id="im-active" class="kn-between kn-live" role="status" hidden>
+    <strong id="im-progress"></strong><button id="im-stop" type="button" class="kn-btn">중지</button>
+  </div>
+  <div id="im-list" class="kn-grid-work" style="margin-top:14px"></div>
+</div>
+<section id="im-editor" hidden>
+  <div class="kn-between kn-toolbar"><strong id="im-title" class="kn-work-title">작품 추가</strong>
+    <button id="im-cancel" class="kn-link" type="button">닫기</button>
+  </div>
+  <div id="im-find" class="kn-card">
+    <label for="im-url">작품 번호 또는 회차 주소</label>
+    <div class="kn-search"><input type="text" id="im-url" placeholder="작품 주소, 번호 또는 회차 ID"><button type="button" id="im-query" class="kn-btn primary">조회</button></div>
+    <div id="im-existing"></div>
+  </div>
+  <div id="im-settings" class="kn-card" hidden>
+    <div id="im-transfer" class="kn-quiet" hidden>저장하면 이 작품은 기존 방식에서 이미지 저장으로 이동합니다. 기존 파일과 이력은 유지됩니다.</div>
+    <div class="kn-between"><strong>시작 회차</strong><button id="im-refresh" type="button" class="kn-link">목록 갱신</button></div>
+    <button type="button" class="kn-btn kn-picker" id="im-first" aria-label="시작 회차 선택"></button>
+    <div id="im-start-box"></div>
+    <div class="kn-section" id="im-ending">종료 회차</div>
+    <div class="kn-mode-row" role="group" aria-labelledby="im-ending">
+      <button type="button" class="kn-btn kn-mode" data-end="latest">최신 회차까지</button>
+      <button type="button" class="kn-btn kn-mode" data-end="one">한 회차</button>
+      <button type="button" class="kn-btn kn-mode" data-end="fixed">직접 선택</button>
+    </div>
+    <button type="button" id="im-last" aria-label="종료 회차 선택" style="margin-top:8px" class="kn-btn kn-picker" hidden></button>
+    <div id="im-end-box"></div>
+    <div id="im-select" hidden>
+      <input type="search" id="im-search" placeholder="제목, 순번, 회차 ID로 검색" aria-label="회차 검색" autocomplete="off">
+      <div class="kn-options" id="im-options"></div>
+    </div>
+    <p class="kn-quiet" id="im-summary" role="status"></p>
+    <label class="kn-check"><input type="checkbox" id="im-auto">자동 확인</label>
+    <div id="im-auto-info" class="kn-help"></div>
+    <label class="kn-check"><input type="checkbox" id="im-ticket">기다무 사용</label>
+    <div class="kn-help" id="im-cost" hidden>충전된 기다무를 실행당 최대 1장 사용합니다. 캐시와 유료 이용권은 쓰지 않습니다.</div>
+    <label class="kn-check"><input type="checkbox" id="im-ocr">저장 후 자동 OCR</label>
+    <label class="kn-check" id="im-consent"><input type="checkbox" id="im-allow">이 범위의 이미지 저장이 허용됨을 확인했습니다.</label>
+    <div class="kn-cta"><button class="kn-btn primary" type="button" id="im-save">설정 저장</button>
+      <button type="button" id="im-remove" class="kn-link kn-bad" hidden>등록 해제</button></div>
+  </div>
+  <p id="im-feedback" role="status" class="kn-bad"></p>
+</section>

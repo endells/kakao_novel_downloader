@@ -40,8 +40,11 @@ class Fixture(socketserver.StreamRequestHandler):
                 return
             for n in self.server.positions:
                 data=b'\x89PNG\r\n\x1a\n'+b'\0'*8+struct.pack('>II',1080,1800)+bytes([n])
-                send('image',data,current=n,total=3)
-            send('done')
+                send('image',data,current=n,total=getattr(self.server,'total',3))
+            if getattr(self.server,'turn_error',False):
+                send('error',code='counter',stage='turn',current=n,total=self.server.total)
+                return
+            send('done',final_spread=getattr(self.server,'final_spread',False))
 
 
 class StoreTests(unittest.TestCase):
@@ -244,16 +247,77 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(before,self.e.episode_record(5,3))
         self.assertFalse(self.cli.ticket_calls)
 
-    def test_combined_text_sorted_no_duplicates(self):
+    def test_image_shelf_and_preview(self):
+        self.e.record(5,self.cli.eps[2],'completed',path='prior.txt')
         self.m.run(self.cli,self.cfg,self.plan)
-        raw=dict(sid=5,items=[dict(pid=n,kind='ocr') for n in (2,1)])
-        out,filename=self.m.combine(self.cfg,raw)
-        body=out.read().decode('utf-8-sig')
-        self.assertLess(body.index('회차 1'),body.index('회차 2'))
-        self.assertTrue(filename.endswith('.txt'))
-        raw['items'][0]['pid']=1
+        shelf=self.m.shelf()
+        self.assertNotIn('texts',shelf)
+        self.assertEqual(2,len(shelf['images']))
+        folder=Path(self.m.record(5,1)['folder'])
+        self.assertEqual((folder/'0002.png').read_bytes(),self.m.preview(self.cfg,5,1,2).getvalue())
+        for sid,pid,index in [(5,1,0),(5,1,3),(5,3,1),(6,1,1)]:
+            with self.assertRaises(Error):
+                self.m.preview(self.cfg,sid,pid,index)
+        (folder/'0002.png').unlink()
+        (folder/'0002.png').symlink_to(folder/'0001.png')
         with self.assertRaises(Error):
-            self.m.combine(self.cfg,raw)
+            self.m.preview(self.cfg,5,1,2)
+
+    def test_pair_needs_end_card_and_full_sequence(self):
+        self.server.total=4
+        plan=dict(self.plan,last=1)
+        for positions,flag in [([1,3],False),([1],True),([1,2,3],True)]:
+            self.server.positions=positions
+            self.server.final_spread=flag
+            with self.assertRaises(Error):
+                self.m.run(self.cli,self.cfg,plan)
+            self.assertIsNone(self.m.record(5,1))
+        self.server.positions=[1,3]
+        self.m.run(self.cli,self.cfg,plan)
+        self.assertEqual(2,self.m.record(5,1)['screens'])
+
+    def test_failure_contains_stage_and_uncommitted_screens(self):
+        self.server.total=6
+        self.server.turn_error=True
+        with self.assertRaisesRegex(Error,'임시 2장.*다음 쪽 이동 3/6쪽'):
+            self.m.run(self.cli,self.cfg,self.plan)
+        self.assertFalse(self.m.shelf()['images'])
+        self.assertFalse(list((self.root/'books'/'mobile'/'5').iterdir()))
+
+    def test_latest_follows_new_episodes_and_keeps_fixed_range(self):
+        cfg=dict(self.cfg,_mobile_schedule=self.m)
+        self.cli.eps[2]['access']='free'
+        third=self.cli.eps[2]
+        self.cli.eps=self.cli.eps[:2]
+        self.m.save_plan(self.m.plans(dict(self.req,last=2,enabled=True)))
+        self.e.run(cfg,SECRET)
+        self.cli.eps.append(third)
+        self.e.run(cfg,SECRET)
+        fixed=self.m.dashboard()['items'][0]
+        self.assertEqual((2,2,None),(fixed['total'],fixed['saved'],fixed['upcoming']))
+        self.m.save_plan(self.m.plans(dict(self.req,last=0,enabled=True)))
+        self.assertEqual(3,self.m.dashboard()['items'][0]['upcoming']['pid'])
+        self.e.run(cfg,SECRET)
+        latest=Mobile(self.e).dashboard()['items'][0]
+        self.assertEqual((0,3,3,3),(latest['last'],latest['saved'],latest['converted'],latest['recent']['pid']))
+        self.assertEqual(3,len([r for r in self.server.requests if r['op']=='capture']))
+        self.assertEqual([],self.cli.ticket_calls)
+
+    def test_separate_run_buttons_and_disabled_image_schedule(self):
+        self.e.register(5,1,2,True)
+        self.m.save_plan(self.m.plans(dict(self.req,last=1,enabled=False)))
+        self.e.analyze(6,SECRET)
+        self.e.register(6,1,1,False)
+        self.assertEqual([6],[w['sid'] for w in self.m.dashboard()['legacy']])
+        self.e.run(dict(self.cfg,_work_images=self.m,_legacy_only=True),SECRET)
+        self.assertEqual([1],self.cli.text_calls)
+        self.e.run(dict(self.cfg,_mobile_schedule=self.m),SECRET)
+        self.assertEqual([],self.server.requests)
+        self.e.run(dict(self.cfg,_work_images=self.m,_images_only=True),SECRET,5)
+        self.assertEqual([1],self.cli.text_calls)
+        self.assertEqual(1,len(self.m.shelf()['images']))
+        self.m.remove_plan(5)
+        self.assertFalse(next(r for r in self.e.snapshot()['works'] if r['sid']==5)['enabled'])
 
     def test_number_lookup_uses_saved_product_id_not_series_id(self):
         from unittest.mock import Mock
@@ -421,24 +485,22 @@ class WebTests(unittest.TestCase):
     tearDown=test_adapter.AdapterTests.tearDown
     call=test_adapter.AdapterTests.call
 
-    def test_file_response_and_access(self):
-        from kakao_novel_downloader.storage import digest
-        cfg=self.mod.raw_config()
-        p=Path(cfg['download_path'])/'novel.txt'
-        p.parent.mkdir(parents=True)
-        p.write_text('테스트')
-        ep=dict(number=1,title='첫 회',pid=2)
-        self.mod.engine.record(1,ep,'completed',path=str(p),sha256=digest(p))
+    def test_preview_and_removed_download_commands(self):
         with self.app.test_request_context('/',method='POST',data={'csrf_token':'ok'}):
             session['kakao_novel_csrf']='ok'
-            response=self.mod.process_command('mobile_file','1','2','txt',request)
-            self.assertIn('attachment',response.headers['Content-Disposition'])
+            with patch.object(self.mod.mobile,'preview',return_value=BytesIO(b'png-data')):
+                response=self.mod.process_command('image_preview','1','2','1',request)
+            self.assertEqual('image/png',response.mimetype)
+            self.assertNotIn('attachment',response.headers.get('Content-Disposition',''))
             self.assertIn('no-store',response.headers['Cache-Control'])
             response.direct_passthrough=False
-            self.assertEqual('테스트',response.get_data(as_text=True))
+            self.assertEqual(b'png-data',response.get_data())
             response.close()
-        self.assertEqual(403,self.call('mobile_file',token='')[1])
-        self.assertEqual('success',self.call('mobile_shelf').get_json()['ret'])
+        self.assertEqual(403,self.call('image_preview',token='')[1])
+        for cmd in ('mobile_file','mobile_combine','mobile_ocr','work_ocr'):
+            self.assertEqual('error',self.call(cmd).get_json()['ret'])
+        for cmd in ('mobile_shelf','image_status'):
+            self.assertEqual('success',self.call(cmd).get_json()['ret'])
 
     def test_visit_is_read_only_and_saves_rotated_cookie(self):
         self.mod.cookie_path.write_text(SECRET)
